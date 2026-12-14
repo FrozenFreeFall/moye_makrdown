@@ -1,0 +1,98 @@
+from pathlib import Path
+import tempfile
+import unittest
+
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QApplication
+
+from render import Reader, export_html, export_pdf
+
+
+class RenderingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name) / "中文路径"
+        self.base.mkdir()
+
+    def html(self, text):
+        dest = self.base / "导出.html"
+        export_html(dest, text, self.base, "<测试>")
+        return dest.read_text(encoding="utf-8")
+
+    def test_typography(self):
+        content = """# 文档
+
+> **引用**
+
+| 甲 | 乙 |
+| --- | --- |
+| 示例 | ~~删除~~ |
+
+- [x] 完成
+
+```python
+print(1)
+```
+
+```nolang
+<保留>
+```
+"""
+        page = self.html(content)
+        for markup in ('<strong>引用</strong>', '<s>删除</s>', '<table>', 'checked=""',
+                       '<span style="color:', '&lt;保留&gt;', '&lt;测试&gt;'):
+            self.assertIn(markup, page)
+
+    def test_no_external_content(self):
+        source = """<script>bad()</script>
+
+![远程](https://example.org/pixel.png)
+[本地](file:///c:/untrusted)
+[按钮](custom:launch)
+[链接](https://example.org/)
+"""
+        page = self.html(source)
+        self.assertIn("&lt;script&gt;bad()", page)
+        self.assertNotIn("<script>", page)
+        self.assertNotIn("<img", page)
+        self.assertNotIn('href="file:', page)
+        self.assertNotIn('href="custom:', page)
+        self.assertIn('href="https://example.org/"', page)
+
+    def test_relative_image(self):
+        pic = QImage(20, 20, QImage.Format.Format_RGB32)
+        pic.fill(0)
+        self.assertTrue(pic.save(str(self.base / "取景 图.png")))
+        self.assertTrue(pic.save(str(self.base.parent / "上层.png")))
+        page = self.html("![](<取景 图.png>) ![](../上层.png)")
+        self.assertEqual(page.count('src="data:image/png;base64,'), 1)
+        self.assertNotIn("上层.png", page)
+
+    def test_outline_and_task_list(self):
+        reader = Reader()
+        self.addCleanup(reader.close)
+        reader.resize(420, 170)
+        reader.show()
+        reader.display(("# 标题\n\n- [x] 一\n- [ ] 二\n\n" + "正文\n" * 20) * 3,
+                       self.base, True, 17)
+        self.app.processEvents()
+        self.assertIn("☑", reader.toPlainText())
+        self.assertIn("☐", reader.toPlainText())
+        reader.jump(1)
+        first = reader.verticalScrollBar().value()
+        self.assertGreater(first, 0)
+        reader.jump(2)
+        self.assertGreater(reader.verticalScrollBar().value(), first)
+
+    def test_multipage_pdf(self):
+        dest = self.base / "输出.pdf"
+        export_pdf(dest, "## 章节\n\n一段中文。\n\n" * 48, self.base, "测试")
+        data = dest.read_bytes()
+        self.assertTrue(data.startswith(b"%PDF-"))
+        self.assertTrue(data.rstrip().endswith(b"%%EOF"))
+        self.assertGreater(data.count(b"/Type /Page\n"), 1)

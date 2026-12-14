@@ -1,0 +1,290 @@
+"""Presentation-only Markdown formatting. The QTextDocument always contains source."""
+import re
+from functools import lru_cache
+
+from PySide6.QtCore import QSize
+from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextBlockUserData, QTextCharFormat
+
+from code_syntax import MAX_CODE_CHARS, code_spans, language_name
+from render import local_image
+
+HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+|$)")
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+RULE = re.compile(r"^ {0,3}(?:-(?: *-){2,}|\*(?: *\*){2,}|_(?: *_){2,}) *$")
+PREFIX = re.compile(
+    r"^(?P<space>[ \t]*)(?:(?P<quote>>(?:[ \t]*>)*)|"
+    r"(?P<num>\d{1,9})(?P<dot>[.)])|(?P<bullet>[-+*])(?:[ \t]+\[(?P<task>[ xX])\])?)[ \t]+"
+)
+INLINE = re.compile(
+    r"(?<!\\)(?:"
+    r"(?P<code>`+)(?P<literal>[^`\n]+?)(?P=code)|"
+    r"(?P<link>!?\[)(?P<label>[^\]\n]*)\]\((?P<url>[^)\n]+)\)|"
+    r"(?P<bold>\*\*|__)(?P<strong>\S(?:.*?\S)?)(?P=bold)|"
+    r"(?P<del>~~)(?P<deleted>\S(?:.*?\S)?)(?P=del)|"
+    r"(?P<em>\*|(?<!\w)_)(?P<italic>[^\s*_](?:[^*_]*?[^\s*_])?)(?P=em))"
+)
+MONO = ["Cascadia Mono", "Consolas", "Microsoft YaHei UI"]
+PICTURE = re.compile(r"^ {0,3}!\[[^\]]*\]\((?:<([^>]+)>|([^\s]+))\) *$")
+
+
+def units(text):
+    """Qt indexes UTF-16 code units, Python indexes Unicode code points."""
+    return len(text.encode("utf-16-le", errors="surrogatepass")) // 2
+
+
+def in_fence(block):
+    return block.previous().userState() > 0 or block.userState() > 0
+
+
+def next_state(line, previous):
+    # The sign bit is reserved by Qt. Encode marker length and kind instead.
+    match = FENCE.match(line)
+    if not match:
+        return max(previous, 0)
+    marker, tail = match.groups()
+    style = int(marker[0] == "~")
+    if previous > 0:
+        if previous % 2 == style and len(marker) >= previous // 2 and not tail.strip():
+            return 0
+        return previous
+    if not style and "`" in tail:
+        return 0
+    return len(marker) * 2 + style
+
+
+class _CodeStyle(QTextBlockUserData):
+    """Keep spans attached to the Qt block when prose above it moves."""
+
+    def __init__(self, spans):
+        super().__init__()
+        self.spans = spans
+
+
+def _code_rows(code, language):
+    """Split whole-fence tokens into Python offsets local to each text block."""
+    rows = {}
+    spans = iter(code_spans(code, language))
+    span = next(spans, None)
+    offset = 0
+    for row, line in enumerate(code.split("\n")):
+        limit = offset + len(line)
+        while span and span[0] < limit:
+            start, end, colors = span
+            left, right = max(start, offset), min(end, limit)
+            if left < right:
+                rows.setdefault(row, []).append((left - offset, right - offset, colors))
+            if end > limit:
+                break
+            span = next(spans, None)
+        if not span:
+            break
+        offset = limit + 1
+    return rows
+
+
+def font_format(px, color, bold=False, mono=False):
+    fmt = QTextCharFormat()
+    fmt.setFontPointSize(px * 72 / 96)
+    fmt.setForeground(QColor(color))
+    if bold:
+        fmt.setFontWeight(QFont.Weight.Bold)
+    if mono:
+        fmt.setFontFamilies(MONO)
+    return fmt
+
+
+class MarkdownHighlighter(QSyntaxHighlighter):
+    def __init__(self, document):
+        self.active = -1
+        self.source = False
+        self.base = None
+        self.thumbnail = lru_cache(maxsize=32)(
+            lambda src: local_image(src, self.base, QSize(790, 300)))
+        self._fences = {}
+        self.table_pixels = {}
+        self.configure(17, False)
+        super().__init__(document)
+        document.contentsChange.connect(self._refresh_code)
+
+    def _refresh_code(self, _position, removed, added):
+        if not (removed or added):
+            return
+        text = self.document().toRawText().replace("\u2029", "\n")
+        fences = {}
+        if "```" in text or "~~~" in text:
+            lines = text.split("\n")
+            state = 0
+            for n, line in enumerate(lines):
+                match = FENCE.match(line)
+                if not match:
+                    continue
+                previous, state = state, next_state(line, state)
+                if not previous and state:
+                    start = n + 1
+                    language = language_name(match[2])
+                elif previous and not state:
+                    self._format_fence(fences, lines, start, n, language)
+            if state:
+                self._format_fence(fences, lines, start, len(lines), language)
+        self._fences = fences
+
+    def _format_fence(self, fences, lines, start, end, language):
+        code = "\n".join(lines[start:end])
+        rows = {}
+        if language and len(code) <= MAX_CODE_CHARS:
+            key = language, code
+            rows = fences.get(key, self._fences.get(key))
+            if rows is None:
+                rows = _code_rows(code, language)
+            fences[key] = rows
+        # A change to the language or a multiline comment can alter lines
+        # beyond the edited one. Repaint only those with different tokens.
+        block = self.document().findBlockByNumber(start)
+        for i in range(end - start):
+            spans = rows.get(i)
+            data = block.userData()
+            if spans != (data.spans if data else None):
+                block.setUserData(_CodeStyle(spans) if spans else None)
+                self.rehighlightBlock(block)
+            block = block.next()
+
+    def picture(self, line):
+        match = PICTURE.fullmatch(line) if self.base else None
+        return self.thumbnail(match[1] or match[2]) if match else None
+
+    def configure(self, size, dark):
+        self.size = size
+        self.dark = dark
+        self.ink = "#dce3e4" if dark else "#303a3c"
+        self.heading = "#eff6f4" if dark else "#1a292b"
+        self.accent = "#75cfba" if dark else "#16786c"
+        self.muted = "#93a9a6" if dark else "#859492"
+        self.quote = "#bbd4cd" if dark else "#496461"
+        self.paper = "#30373b" if dark else "#f4f6f7"
+        self.tint = "#263c39" if dark else "#edf7f4"
+        self.literal = "#ffbc9f" if dark else "#aa4d33"
+        self.hidden = font_format(1, "transparent")
+        self.hidden.setFontStretch(1)
+
+    def set_active(self, number):
+        if self.active == number:
+            return
+        old, self.active = self.active, number
+        if not self.source:
+            for n in (old, number):
+                if n >= 0:
+                    block = self.document().findBlockByNumber(n)
+                    if block.isValid():
+                        self.rehighlightBlock(block)
+
+    def highlightBlock(self, line):
+        previous = self.previousBlockState()
+        state = next_state(line, previous)
+        self.setCurrentBlockState(state)
+        if not line:
+            return
+        # The grid paints the cells. The underlying text still participates
+        # in native undo, save, search, and source-mode editing.
+        if not self.source and (px := self.table_pixels.get(self.currentBlock().blockNumber())):
+            font = QFont("Microsoft YaHei")
+            font.setPixelSize(px)
+            font.setStretch(1)
+            spacer = QTextCharFormat(self.hidden)
+            spacer.setFont(font)
+            self.setFormat(0, units(line[0]), spacer)
+            self.setFormat(units(line[0]), units(line[1:]), self.hidden)
+            return
+        size = self.size
+        active = self.source or self.currentBlock().blockNumber() == self.active
+        plain = font_format(size, self.ink, mono=self.source)
+        marker = font_format(size, self.muted, mono=self.source)
+        delimiter = marker if active else self.hidden
+        # Most lines contain only BMP characters and need no conversion.
+        offsets = None
+        if len(line) != units(line):
+            offsets = [0]
+            for char in line:
+                offsets.append(offsets[-1] + 1 + (ord(char) > 0xFFFF))
+
+        def paint(start, end, fmt):
+            if offsets:
+                start, end = offsets[start], offsets[end]
+            if end > start:
+                self.setFormat(start, end - start, fmt)
+
+        if previous > 0 or state > 0:
+            if (state > 0) != (previous > 0):
+                paint(0, len(line), font_format(size - 2, self.accent, True, True))
+                paint(0, FENCE.match(line).end(1), delimiter)
+            else:
+                paint(0, len(line), font_format(size - 1, self.ink, mono=True))
+                data = self.currentBlockUserData()
+                for left, right, colors in data.spans if data else ():
+                    if right <= len(line):
+                        paint(left, right, font_format(size - 1, colors[self.dark], mono=True))
+            return
+        if RULE.fullmatch(line):
+            paint(0, len(line), delimiter)
+            return
+        if not active and (image := self.picture(line)) is not None:
+            # A transparent leading glyph reserves height without adding objects
+            # or recording a document mutation in the undo stack.
+            paint(0, 1, font_format(max(size, round(image.height() * .81)), "transparent"))
+            paint(1, len(line), self.hidden)
+            return
+
+        start = 0
+        heading = HEADING.match(line)
+        prefix = PREFIX.match(line)
+        if heading:
+            level = len(heading[1])
+            if not self.source:
+                size = round(size * (2.04, 1.48, 1.26, 1.12, 1.03, 1)[level - 1])
+            plain = font_format(size, self.accent if self.source else self.heading, True, self.source)
+            start = heading.end()
+            paint(0, start, delimiter)
+        elif prefix:
+            start = prefix.end()
+            indent = len(prefix["space"])
+            if prefix["quote"]:
+                plain.setForeground(QColor(self.quote))
+            if prefix["task"] in ("x", "X"):
+                plain.setFontStrikeOut(True)
+                plain.setForeground(QColor(self.muted))
+            if active or prefix["num"]:
+                paint(indent, start, font_format(size, self.accent, mono=self.source))
+            else:
+                # Leave room for drawn checkboxes, bullets and quote gutters.
+                paint(indent, start, font_format(12 if prefix["task"] else size, "transparent"))
+        elif line.startswith("|") and "|" in line[1:]:
+            plain = font_format(size - 1, self.ink, mono=True)
+
+        paint(start, len(line), plain)
+        if len(line) > 12000:
+            return
+        for m in INLINE.finditer(line, start):
+            fmt = QTextCharFormat(plain)
+            if m["link"]:
+                if not m["label"]:
+                    paint(m.start(), m.end(), marker)
+                    continue
+                content = "label"
+                fmt.setForeground(QColor(self.accent))
+                fmt.setFontUnderline(True)
+            elif m["code"]:
+                content = "literal"
+                fmt = font_format(max(11, size - 1), self.literal, mono=True)
+                fmt.setBackground(QColor(self.paper))
+            elif m["bold"]:
+                content = "strong"
+                fmt.setFontWeight(QFont.Weight.Bold)
+            elif m["del"]:
+                content = "deleted"
+                fmt.setFontStrikeOut(True)
+            else:
+                content = "italic"
+                fmt.setFontItalic(True)
+            left, right = m.span(content)
+            paint(m.start(), left, delimiter)
+            paint(left, right, fmt)
+            paint(right, m.end(), delimiter)
