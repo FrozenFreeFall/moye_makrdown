@@ -1,12 +1,12 @@
-"""A searchable two-column editor for the window's shortcut map."""
+"""Browse and edit the window's shortcuts one menu category at a time."""
 import re
 
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRectF, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QKeySequence, QPainter, QPen
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QDialog, QHeaderView, QHBoxLayout, QKeySequenceEdit,
-    QLabel, QLineEdit, QPushButton, QStyle, QStyledItemDelegate, QTreeWidget,
-    QTreeWidgetItem, QVBoxLayout,
+    QAbstractItemView, QCheckBox, QDialog, QGraphicsOpacityEffect, QHeaderView,
+    QHBoxLayout, QKeySequenceEdit, QLabel, QLineEdit, QPushButton, QStyle,
+    QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
 )
 
 from icons import icon
@@ -86,28 +86,67 @@ class Recorder(QKeySequenceEdit):
             super().keyPressEvent(event)
 
 
+class BindingTree(QTreeWidget):
+    pageRequested = Signal(int)
+
+    def __init__(self):
+        super().__init__()
+        effect = QGraphicsOpacityEffect(self.viewport())
+        effect.setOpacity(1)
+        self.viewport().setGraphicsEffect(effect)
+        self.fade = QPropertyAnimation(effect, b"opacity", self)
+        self.fade.setDuration(150)
+        self.fade.setStartValue(0.25)
+        self.fade.setEndValue(1.0)
+        self.fade.setEasingCurve(QEasingCurve.OutCubic)
+        self.last_step = 0
+
+    def reveal(self, step):
+        self.last_step = step
+        self.fade.stop()
+        self.fade.start()
+
+    def wheelEvent(self, event):
+        delta = event.pixelDelta()
+        if delta.isNull():
+            delta = event.angleDelta()
+        bar = self.verticalScrollBar()
+        step = 1 if delta.y() < 0 else -1
+        edge = bar.maximum() if step > 0 else bar.minimum()
+        if event.modifiers() or abs(delta.x()) >= abs(delta.y()) or bar.value() != edge:
+            return super().wheelEvent(event)
+
+        # A wheel tick that reaches the edge still belongs to the current page.
+        # Ignore momentum and repeated ticks through a run of short pages.
+        event.accept()
+        if event.phase() == Qt.ScrollMomentum or (
+                self.last_step == step and self.fade.state() == QPropertyAnimation.Running):
+            return
+        self.pageRequested.emit(step)
+
+
 class ShortcutDialog(QDialog):
     def __init__(self, window):
         super().__init__(window)
         self.setWindowTitle("自定义快捷键")
         self.setMinimumSize(620, 420)
         available = window.screen().availableGeometry()
-        self.resize(min(820, available.width() - 48), min(690, available.height() - 80))
+        self.resize(min(900, available.width() - 48), min(690, available.height() - 80))
         self.keymap = window.keymap
         self.pending = {cmd: cmd.keys() for cmd in self.keymap.commands}
         self.items = {}
         self.groups = {}
         self.recorder = None
-        self.collapsed = set()
         dark = window.dark
         accent, surface, border, muted, self.error = (
             ("#75cfba", "#293234", "#424f51", "#a6b5b4", "#ffad9e") if dark else
             ("#146f62", "#f3f7f6", "#dce6e4", "#637472", "#b43c30"))
         self.accent, self.muted = QColor(accent), QColor(muted)
         self.setStyleSheet(f"""
-            QTreeWidget#bindings {{ border:1px solid {border}; border-radius:7px; }}
-            #bindings::item {{ height:36px; padding:0 8px; border-radius:0; }}
-            #bindings QHeaderView::section {{
+            QTreeWidget {{ border:1px solid {border}; border-radius:7px; }}
+            QTreeWidget::item {{ height:36px; padding:0 8px; border-radius:0; }}
+            #categories::item:selected {{ color:{accent}; font-weight:bold; }}
+            QHeaderView::section {{
                 background:{surface}; border:none; border-bottom:1px solid {border};
                 font-weight:bold; padding:9px 10px;
             }}
@@ -118,6 +157,7 @@ class ShortcutDialog(QDialog):
             QPushButton#confirm:hover {{ background:#116559; }}
             QPushButton:disabled {{ color:{muted}; background:{surface}; border-color:{surface}; }}
             QCheckBox::indicator {{ width:15px; height:15px; }}
+            QCheckBox::indicator:unchecked {{ border:1px solid {muted}; border-radius:3px; }}
         """)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 18, 20, 16)
@@ -128,50 +168,51 @@ class ShortcutDialog(QDialog):
         self.search.setObjectName("searchKeys")
         self.search.setClearButtonEnabled(True)
         self.search.addAction(icon("find", muted, 16), QLineEdit.LeadingPosition)
-        self.search.setPlaceholderText("搜索功能名称或快捷键，例如 保存、Ctrl+S")
+        self.search.setPlaceholderText("搜索所有分类的功能或快捷键，例如 保存、Ctrl+S")
         self.search.setAccessibleName("搜索功能或快捷键")
         top.addWidget(self.search, 1)
         self.modified = QCheckBox("仅看已修改")
         top.addWidget(self.modified)
-        self.expand = QPushButton("全部折叠")
-        top.addWidget(self.expand)
         layout.addLayout(top)
 
-        self.tree = tree = QTreeWidget()
+        body = QHBoxLayout()
+        self.nav = QTreeWidget()
+        self.nav.setObjectName("categories")
+        self.nav.setAccessibleName("快捷键分类")
+        self.nav.setFixedWidth(152)
+        self.nav.setHeaderLabels(["分类", "数量"])
+        self.nav.headerItem().setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
+        self.tree = tree = BindingTree()
         tree.setObjectName("bindings")
+        tree.setAccessibleName("快捷键列表")
         tree.setHeaderLabels(["功能名称", "快捷键"])
-        tree.header().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        tree.header().setStretchLastSection(False)
-        tree.header().setSectionsMovable(False)
-        tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        tree.header().setSectionResizeMode(1, QHeaderView.Fixed)
-        tree.setColumnWidth(1, 294)
-        tree.setSelectionBehavior(QAbstractItemView.SelectRows)
-        tree.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
-        tree.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        tree.setExpandsOnDoubleClick(False)
-        tree.setMouseTracking(True)
-        tree.setIndentation(20)
+        for view in (self.nav, tree):
+            view.header().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            view.header().setStretchLastSection(False)
+            view.header().setSectionsMovable(False)
+            view.header().setSectionResizeMode(QHeaderView.Stretch)
+            view.setRootIsDecorated(False)
+            view.setItemsExpandable(False)
+            view.setSelectionBehavior(QAbstractItemView.SelectRows)
+            view.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+            view.setEditTriggers(QAbstractItemView.NoEditTriggers)
+            view.setMouseTracking(True)
+            body.addWidget(view)
+        self.nav.header().setSectionResizeMode(1, QHeaderView.Fixed)
+        self.nav.setColumnWidth(1, 56)
+        layout.addLayout(body, 1)
         self.caps = KeyCaps(tree, dark)
         tree.setItemDelegateForColumn(1, self.caps)
         for cmd in self.pending:
             if cmd.group not in self.groups:
-                root = QTreeWidgetItem(tree, [cmd.group])
-                root.setFirstColumnSpanned(True)
-                root.setData(0, Qt.UserRole + 1, cmd.group)
-                font = root.font(0)
-                font.setBold(True)
-                root.setFont(0, font)
-                root.setForeground(0, self.accent)
-                root.setBackground(0, QColor(surface))
-                self.groups[cmd.group] = root
+                category = QTreeWidgetItem(self.nav, [cmd.group])
+                category.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
+                category.setForeground(1, self.muted)
+                self.groups[cmd.group] = QTreeWidgetItem(tree, [cmd.group])
             item = QTreeWidgetItem(self.groups[cmd.group], [cmd.name])
             item.setData(0, Qt.UserRole, cmd)
             self.items[cmd] = item
             self.update_item(cmd)
-        for root in self.groups.values():
-            root.setExpanded(True)
-        layout.addWidget(tree, 1)
         self.empty = QLabel("没有匹配的功能", tree.viewport())
         self.empty.setObjectName("muted")
         self.empty.setAlignment(Qt.AlignCenter)
@@ -211,11 +252,9 @@ class ShortcutDialog(QDialog):
         self.search.textChanged.connect(self.filter)
         self.search.returnPressed.connect(self.focus_results)
         self.modified.toggled.connect(self.filter)
-        self.expand.clicked.connect(self.toggle_groups)
-        tree.itemExpanded.connect(self.expansion_changed)
-        tree.itemCollapsed.connect(self.expansion_changed)
-        tree.itemClicked.connect(self.click_item)
-        tree.itemActivated.connect(self.activate)
+        self.nav.currentItemChanged.connect(self.show_page)
+        tree.pageRequested.connect(self.turn_page)
+        tree.itemActivated.connect(self.record)
         tree.currentItemChanged.connect(self.selection)
         self.change.clicked.connect(self.record)
         self.clear.clicked.connect(lambda: self.assign(self.selected(), ()))
@@ -234,13 +273,13 @@ class ShortcutDialog(QDialog):
         item.setForeground(0, self.accent if keys != cmd.defaults else QBrush())
         item.setForeground(1, self.muted)
         tip = (f"{cmd.path}\n当前快捷键：{_display(keys)}\n默认快捷键：{_display(cmd.defaults)}"
-               if cmd.action else "此按键仅在对应控件中生效，不能修改。")
+               if cmd.action else f"{cmd.path}\n{_display(keys)}\n此按键仅在对应控件中生效，不能修改。")
         for col in (0, 1):
             item.setToolTip(col, tip)
 
     def selected(self):
         item = self.tree.currentItem()
-        if item and item.parent() and item.parent().isExpanded() and not item.isHidden():
+        if item and not item.isHidden() and item.parent() == self.tree.itemFromIndex(self.tree.rootIndex()):
             return item.data(0, Qt.UserRole)
 
     def selection(self):
@@ -252,79 +291,87 @@ class ShortcutDialog(QDialog):
         self.apply.setEnabled(any(keys != c.keys() for c, keys in self.pending.items()))
         self.reset_all.setEnabled(any(keys != c.defaults for c, keys in self.pending.items()))
         self.hint.setStyleSheet("")
-        if cmd and not editable:
+        if not cmd:
+            self.hint.clear()
+        elif not editable:
             self.hint.setText("该按键仅在对应控件中生效，不能修改。")
         else:
-            self.hint.setText("双击快捷键或选中功能后按 Enter 修改。")
-
-    def filtering(self):
-        return bool(self.search.text().strip() or self.modified.isChecked())
+            self.hint.setText("双击或按 Enter 修改，滚至页首或页尾可翻页。")
 
     def filter(self):
         query = "".join(self.search.text().casefold().split())
         sequence = QKeySequence(query).toString() if "+" in query else ""
         if sequence.endswith(("+Shift", "+Ctrl", "+Alt", "+Meta")):
             sequence = ""
+        counts = dict.fromkeys(self.groups, 0)
+        for cmd, item in self.items.items():
+            text = (cmd.path + _display(self.pending[cmd])).casefold().replace(" ", "")
+            matched = sequence in self.pending[cmd] if sequence else query in text
+            if self.modified.isChecked() and self.pending[cmd] == cmd.defaults:
+                matched = False
+            item.setHidden(not matched)
+            if matched:
+                counts[cmd.group] += 1
+
+        current = self.nav.currentItem()
         first = None
-        tree = self.tree
-        tree.setUpdatesEnabled(False)
-        try:
-            for cmd, item in self.items.items():
-                text = (cmd.path + _display(self.pending[cmd])).casefold().replace(" ", "")
-                matched = sequence in self.pending[cmd] if sequence else query in text
-                if self.modified.isChecked() and self.pending[cmd] == cmd.defaults:
-                    matched = False
-                item.setHidden(not matched)
-                if matched and first is None:
-                    first = item
-            for name, root in self.groups.items():
-                count = sum(not root.child(i).isHidden() for i in range(root.childCount()))
-                root.setHidden(not count)
-                root.setText(0, f"{name}   ·   {count}" + ("    仅供查看" if name == "局部操作" else ""))
-                root.setExpanded(self.filtering() or name not in self.collapsed)
-            current = tree.currentItem()
-            if self.filtering() and (not current or current.isHidden() or not current.parent()):
-                tree.setCurrentItem(first)
-            self.empty.setVisible(first is None)
-            self.expand.setEnabled(first is not None)
-            self.selection()
-        finally:
-            tree.setUpdatesEnabled(True)
+        with QSignalBlocker(self.nav):
+            for i, count in enumerate(counts.values()):
+                category = self.nav.topLevelItem(i)
+                category.setHidden(not count)
+                category.setText(1, str(count))
+                if count and first is None:
+                    first = category
+        self.empty.setVisible(first is None)
+        self.show_page(current if current and not current.isHidden() else first)
 
-    def expansion_changed(self, item):
-        if item.parent():
+    def turn_page(self, step):
+        current = self.nav.currentItem()
+        if not current or self.recorder:
             return
-        if not self.filtering():
-            name = item.data(0, Qt.UserRole + 1)
-            if item.isExpanded():
-                self.collapsed.discard(name)
-            else:
-                self.collapsed.add(name)
-        expanded = any(r.isExpanded() and not r.isHidden() for r in self.groups.values())
-        self.expand.setText("全部折叠" if expanded else "全部展开")
-        if self.tree.updatesEnabled():
-            self.selection()
+        target = self.nav.itemBelow(current) if step > 0 else self.nav.itemAbove(current)
+        if target:
+            self.show_page(target, step=step)
 
-    def toggle_groups(self):
-        expand = not any(r.isExpanded() and not r.isHidden() for r in self.groups.values())
-        for root in self.groups.values():
-            if not root.isHidden():
-                root.setExpanded(expand)
+    def show_page(self, category, *, step=0):
+        tree = self.tree
+        if self.nav.currentItem() != category:
+            with QSignalBlocker(self.nav):
+                self.nav.setCurrentItem(category)
+        if category is None:
+            tree.setCurrentItem(None)
+            self.selection()
+            return
+
+        self.nav.scrollToItem(category)
+        root = self.groups[category.text(0)]
+        index = tree.indexFromItem(root)
+        changed = tree.rootIndex() != index
+        if changed:
+            if self.recorder:
+                self.recorder.cancelled.emit()
+            tree.setRootIndex(index)
+        if changed or not self.selected():
+            # Enter the previous page from below so scrolling up continues in order.
+            rows = range(root.childCount())
+            if step < 0:
+                rows = reversed(rows)
+            item = next(root.child(i) for i in rows if not root.child(i).isHidden())
+            tree.setCurrentItem(item)
+            if step < 0:
+                tree.scrollToBottom()
+            else:
+                tree.scrollToTop()
+        else:
+            tree.scrollToItem(tree.currentItem())
+        if changed and self.isVisible():
+            tree.reveal(step)
+        self.selection()
 
     def focus_results(self):
         self.tree.setFocus()
         if self.selected():
             self.tree.scrollToItem(self.tree.currentItem())
-
-    def click_item(self, item, column):
-        if not item.parent() and column == 0:
-            item.setExpanded(not item.isExpanded())
-
-    def activate(self, item, column):
-        if item.parent():
-            self.record()
-        else:
-            item.setExpanded(not item.isExpanded())
 
     def record(self):
         cmd = self.selected()

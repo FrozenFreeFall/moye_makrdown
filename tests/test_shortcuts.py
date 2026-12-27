@@ -4,7 +4,8 @@ from tempfile import TemporaryDirectory
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -54,8 +55,37 @@ class ShortcutTests(unittest.TestCase):
         return next(c for c in (window or self.win).keymap.commands
                     if c.name == name and (not group or c.group == group))
 
+    def categories(self):
+        nav = self.dialog.nav
+        items = (nav.topLevelItem(i) for i in range(nav.topLevelItemCount()))
+        return [item.text(0) for item in items if not item.isHidden()]
+
+    def assert_group(self, name):
+        d = self.dialog
+        self.assertEqual(d.nav.currentItem().text(0), name)
+        self.assertTrue(d.nav.currentItem().isSelected())
+        self.assertEqual(d.tree.rootIndex(), d.tree.indexFromItem(d.groups[name]))
+
+    def click_group(self, name):
+        nav = self.dialog.nav
+        item = nav.findItems(name, Qt.MatchExactly)[0]
+        nav.scrollToItem(item)
+        QTest.mouseClick(nav.viewport(), Qt.LeftButton, pos=nav.visualItemRect(item).center())
+        self.app.processEvents()
+        self.assert_group(name)
+
+    def wheel(self, delta, phase=Qt.NoScrollPhase):
+        viewport = self.dialog.tree.viewport()
+        pos = viewport.rect().center()
+        event = QWheelEvent(pos, viewport.mapToGlobal(pos), QPoint(), QPoint(0, delta),
+                            Qt.NoButton, Qt.NoModifier, phase, False)
+        self.app.sendEvent(viewport, event)
+        self.app.processEvents()
+
     def select(self, cmd):
         d = self.dialog
+        if d.nav.currentItem().text(0) != cmd.group:
+            self.click_group(cmd.group)
         item = d.items[cmd]
         d.tree.setCurrentItem(item)
         d.tree.scrollToItem(item)
@@ -83,20 +113,78 @@ class ShortcutTests(unittest.TestCase):
         self.assertEqual(d.items[self.command("撤销")].text(1), "Ctrl+Z")
         self.assertIn("Ctrl++", d.items[self.command("放大")].text(1))
         self.assertNotIn("最近打开", {c.name for c in d.items})
-        d.expand.click()
-        self.assertFalse(any(root.isExpanded() for root in d.groups.values()))
+        self.assertEqual(self.categories(), list(d.groups))
+        self.assert_group("文件")
         d.search.setText("ctrl + s")
         self.assertEqual([c.name for c, i in d.items.items() if not i.isHidden()], ["保存"])
-        self.assertTrue(d.groups["文件"].isExpanded())
+        self.assertEqual(self.categories(), ["文件"])
+        self.assertEqual(d.nav.currentItem().text(1), "1")
         d.search.setText("代码块语言 / Kotlin")
+        self.assert_group("段落")
         self.assertEqual(d.selected().name, "代码块语言 / Kotlin")
+        d.search.clear()
+        self.assertEqual(d.selected().name, "代码块语言 / Kotlin")
+        self.assertTrue(d.tree.viewport().rect().intersects(d.tree.visualItemRect(d.tree.currentItem())))
         d.search.setText("无此操作")
+        self.assertEqual(self.categories(), [])
         self.assertTrue(d.empty.isVisible())
         self.assertFalse(d.clear.isEnabled())
         d.search.clear()
-        self.assertFalse(any(root.isExpanded() for root in d.groups.values()))
-        d.expand.click()
-        self.assertTrue(all(root.isExpanded() for root in d.groups.values()))
+        self.assertFalse(d.empty.isVisible())
+        self.assertEqual(self.categories(), list(d.groups))
+        self.click_group("编辑")
+        self.assertTrue(d.tree.visualItemRect(d.items[self.command("撤销")]).isValid())
+
+    def test_wheel_at_page_edges(self):
+        bar = self.dialog.tree.verticalScrollBar()
+        self.wheel(120)
+        self.assert_group("文件")
+        self.click_group("段落")
+        bar.setValue(bar.maximum() // 2)
+        middle = bar.value()
+        self.assertGreater(middle, 0)
+        self.wheel(-120)
+        self.assert_group("段落")
+        self.assertGreater(bar.value(), middle)
+        bar.setValue(bar.maximum() - 1)
+        self.wheel(-120)
+        self.assert_group("段落")
+        self.assertEqual(bar.value(), bar.maximum())
+        self.wheel(-120)
+        self.assert_group("格式")
+        self.assertEqual(bar.value(), 0)
+        self.wheel(120)
+        self.assert_group("段落")
+        self.assertEqual(bar.value(), bar.maximum())
+
+    def test_wheel_skips_filtered_groups(self):
+        d = self.dialog
+        d.search.setText("导出为 PDF")
+        self.app.processEvents()
+        self.assertEqual(self.categories(), ["文件", "导出"])
+        self.assertEqual(d.tree.verticalScrollBar().maximum(), 0)
+        self.wheel(-120)
+        self.assert_group("导出")
+        self.wheel(120)
+        self.assert_group("文件")
+
+    def test_short_page_and_last_read_only_group(self):
+        d = self.dialog
+        self.click_group("帮助")
+        bar = d.tree.verticalScrollBar()
+        self.assertEqual(bar.maximum(), 0)
+        self.wheel(-120, Qt.ScrollMomentum)
+        self.assert_group("帮助")
+        self.wheel(-120)
+        self.assert_group("局部操作")
+        self.select(self.command("表格 / 下一单元格"))
+        self.assertFalse(d.change.isEnabled())
+        self.assertFalse(d.clear.isEnabled())
+        QTest.keyClick(d.tree, Qt.Key_Return)
+        self.assertIsNone(d.recorder)
+        bar.setValue(bar.maximum())
+        self.wheel(-120)
+        self.assert_group("局部操作")
 
     def test_collisions_escape_clear_and_enter(self):
         d = self.dialog
