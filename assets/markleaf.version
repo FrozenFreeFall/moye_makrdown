@@ -1,0 +1,19 @@
+# UTF-8
+VSVersionInfo(
+    ffi=FixedFileInfo(
+        filevers=(1, 0, 0, 0), prodvers=(1, 0, 0, 0),
+        mask=0x3f, flags=0, OS=0x40004, fileType=1, subtype=0, date=(0, 0)
+    ),
+    kids=[
+        StringFileInfo([StringTable('080404B0', [
+            StringStruct('CompanyName', '八位一组软件开发工作室'),
+            StringStruct('FileDescription', 'Markleaf'),
+            StringStruct('FileVersion', '1.0'),
+            StringStruct('InternalName', 'Markleaf'),
+            StringStruct('OriginalFilename', 'Markleaf.exe'),
+            StringStruct('ProductName', 'Markleaf'),
+            StringStruct('ProductVersion', '1.0'),
+        ])]),
+        VarFileInfo([VarStruct('Translation', [2052, 1200])]),
+    ],
+)

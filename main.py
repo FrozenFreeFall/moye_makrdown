@@ -1,4 +1,4 @@
-"""墨页 · local Markdown editor."""
+"""Markleaf · local Markdown editor."""
 from pathlib import Path
 import sys
 from uuid import uuid4
@@ -9,7 +9,8 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QFont, QImage
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
-from guide import GUIDE
+from branding import APP_NAME, APP_VERSION
+from guide import GUIDE, GUIDE_NAME
 from render import export_html, export_pdf
 from storage import Document, ExternalChangeError, atomic_write, read_draft, write_draft
 from window import Window
@@ -82,7 +83,7 @@ class AppWindow(Window):
     def name(self):
         if self.doc.path:
             return self.doc.path.name
-        return "欢迎使用墨页.md" if self.doc.text == GUIDE else "未命名.md"
+        return GUIDE_NAME if self.doc.text == GUIDE else "未命名.md"
 
     def base(self):
         return self.doc.path.parent if self.doc.path else self.data_dir / "unsaved"
@@ -116,7 +117,7 @@ class AppWindow(Window):
             self.tabs.sync()
         name = self.name()
         status = ("●  " if self.dirty else "") + name
-        self.setWindowTitle(status + "  —  墨页")
+        self.setWindowTitle(f"{status}  —  {APP_NAME}")
         self.doc_label.setToolTip(str(self.doc.path or name))
         label = status + ("   ·   未保存" if self.dirty else "")
         git_width = self.git_status.sizeHint().width() if not self.git_status.isHidden() else 0
@@ -395,8 +396,20 @@ def _launch_windows(data, paths):
     return [AppWindow(data, path) for path in paths or [None]]
 
 
+def _data_directory():
+    # Keep existing settings, sessions and recovery locks together across the rename.
+    current = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
+    previous = current.parent / "Moye"
+    if previous.is_dir() and not (current / "settings.ini").is_file():
+        return previous
+    return current
+
+
 def main():
     app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(APP_NAME)
+    app.setApplicationVersion(APP_VERSION)
     if sys.argv[1:] == ["--self-test"]:
         import tempfile
         import traceback
@@ -419,8 +432,6 @@ def main():
             if sys.stderr:
                 traceback.print_exc()
             return 1
-    app.setApplicationName("Moye")
-    app.setApplicationDisplayName("墨页")
     app.setStyle("Fusion")
     font = QFont("Microsoft YaHei UI")
     font.setPixelSize(14)
@@ -428,12 +439,12 @@ def main():
     translator = QTranslator()
     if translator.load("qtbase_zh_CN", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
         app.installTranslator(translator)
-    data = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
+    data = _data_directory()
     try:
         # Qt can replace characters outside the Windows code page with '?'.
         windows = _launch_windows(data, sys.argv[1:])
     except OSError as error:
-        QMessageBox.critical(None, "墨页无法启动", f"无法访问应用数据目录 {data}\n{error}")
+        QMessageBox.critical(None, f"{APP_NAME} 无法启动", f"无法访问应用数据目录 {data}\n{error}")
         return 1
     if sys.platform == "win32":
         from md_association import first_run

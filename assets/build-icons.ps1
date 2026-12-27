@@ -13,7 +13,7 @@ $feather = [Geometry]::Parse('M4 20C7 16 5 9 11 7L21 3L18 11L13 13L17 13Q15 17 8
 function New-IconFrame([string] $name, [int] $size) {
     $visual = [DrawingVisual]::new()
     $drawing = $visual.RenderOpen()
-    if ($name -eq 'moye') {
+    if ($name -eq 'markleaf') {
         $drawing.PushTransform([ScaleTransform]::new($size / 24, $size / 24))
         $drawing.DrawRoundedRectangle($ink, $null, [Rect]::new(0, 0, 24, 24), 6, 6)
         $drawing.DrawGeometry([Brushes]::White, $null, $feather)
@@ -45,7 +45,7 @@ function New-IconFrame([string] $name, [int] $size) {
     return ,$stream.ToArray()
 }
 
-foreach ($name in 'moye', 'markdown') {
+foreach ($name in 'markleaf', 'markdown') {
     $sizes = 16, 20, 24, 32, 40, 48, 64, 96, 128, 256
     $frames = @{}
     $output = [BinaryWriter]::new([MemoryStream]::new())

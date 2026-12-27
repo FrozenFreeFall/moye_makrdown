@@ -12,6 +12,7 @@ if sys.platform == "win32":
     import winreg
 
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QApplication, QMessageBox
     import md_association as md
     from association_dialog import AssociationDialog
@@ -36,6 +37,7 @@ class AssociationTests(unittest.TestCase):
         self.notify = self.enterContext(patch.object(md, "_notify"))
         self.query = self.enterContext(patch.object(md, "_query", return_value=""))
         self.start = self.enterContext(patch.object(os, "startfile"))
+        self.settings = QSettings(str(self.folder / "settings.ini"), QSettings.IniFormat)
 
     def test_register_repeat_and_remove_preserve_other_handlers(self):
         other = {(r"Software\Classes\.md", ""): "Existing.Markdown",
@@ -47,6 +49,8 @@ class AssociationTests(unittest.TestCase):
         md.register()
         self.notify.assert_called_once()
         self.assertEqual(md.registration(), md.Registration.CURRENT)
+        self.assertEqual(md._read(md.REGISTERED, "Markleaf"), (md.CAPABILITIES, winreg.REG_SZ))
+        self.assertIn("markleaf.ico", md._read(md.CAPABILITIES, "ApplicationIcon")[0])
         self.assertEqual(md._read(md.OPEN_WITH, md.PROG_ID), ("", winreg.REG_SZ))
         self.assertEqual(md._read(md.CAPABILITIES + r"\FileAssociations", ".md")[0], md.PROG_ID)
         self.assertIsNone(md._read(md.CAPABILITIES + r"\FileAssociations", ".txt"))
@@ -61,7 +65,7 @@ class AssociationTests(unittest.TestCase):
 
     def test_packaged_path_and_relocation(self):
         self.enterContext(patch.object(sys, "frozen", True, create=True))
-        path = r"C:\我的 软件\墨页.exe"
+        path = r"C:\我的 软件\Markleaf.exe"
         with patch.object(sys, "executable", path):
             md.register()
             self.assertEqual(md._read(md.COMMAND, "")[0], f'"{path}" "%1"')
@@ -74,6 +78,66 @@ class AssociationTests(unittest.TestCase):
         self.assertEqual(md._read(md.COMMAND, "")[0], f'"{path}" "%1"')
         md.register()
         self.assertEqual(md.registration(), md.Registration.CURRENT)
+
+    def legacy_copy(self):
+        self.enterContext(patch.object(sys, "frozen", True, create=True))
+        exe = self.folder / "墨页.exe"
+        exe.touch()
+        legacy = {
+            (md.REGISTERED, "墨页"): r"Software\Moye\Capabilities",
+            (md.CAPABILITIES, "ApplicationName"): "墨页",
+            (md.CAPABILITIES + r"\FileAssociations", ".md"): "Moye.Markdown",
+            (md.OPEN_WITH, "Moye.Markdown"): "",
+            (md.COMMAND, ""): f'"{exe}" "%1"',
+        }
+        for item, value in legacy.items():
+            md._write(*item, (value, winreg.REG_SZ))
+        self.settings.setValue(md.INITIALIZED, True)
+        return exe
+
+    def test_rename_migrates_missing_legacy_copy_without_changing_defaults(self):
+        old = self.legacy_copy()
+        choice = r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.md\UserChoice"
+        md._write(choice, "ProgId", ("Moye.Markdown", winreg.REG_SZ))
+        md.first_run(self.settings)
+        self.assertEqual(md._read(md.COMMAND, "")[0], f'"{old}" "%1"')
+        self.notify.assert_not_called()
+        old.unlink()
+        md.first_run(self.settings)
+        md.first_run(self.settings)
+        self.notify.assert_called_once()
+        self.assertEqual(md.registration(), md.Registration.CURRENT)
+        self.assertIsNone(md._read(md.REGISTERED, "墨页"))
+        self.assertEqual(md._read(md.REGISTERED, "Markleaf")[0], md.CAPABILITIES)
+        self.assertEqual(md._read(choice, "ProgId")[0], md.PROG_ID)
+        self.assertIsNone(md._read(r"Software\Classes\.md", ""))
+
+    def test_rename_skips_incomplete_or_foreign_registration(self):
+        old = self.legacy_copy()
+        old.unlink()
+        md._write(md.OPEN_WITH, md.PROG_ID, None)
+        md.first_run(self.settings)
+        self.notify.assert_not_called()
+        md._write(md.OPEN_WITH, md.PROG_ID, ("", winreg.REG_SZ))
+        foreign = (r"Software\Other\Capabilities", winreg.REG_SZ)
+        md._write(md.REGISTERED, "墨页", foreign)
+        md.first_run(self.settings)
+        self.notify.assert_not_called()
+        md.register()
+        self.assertEqual(md._read(md.REGISTERED, "墨页"), foreign)
+
+    def test_rename_preserves_other_owner_of_new_name(self):
+        old = self.legacy_copy()
+        other = (r"Software\Other\Capabilities", winreg.REG_SZ)
+        md._write(md.REGISTERED, "Markleaf", other)
+        with patch.object(sys, "executable", str(old)):
+            md.first_run(self.settings)
+            self.notify.assert_not_called()
+            self.assertEqual(md._read(md.REGISTERED, "Markleaf"), other)
+            self.assertEqual(md._read(md.REGISTERED, "墨页")[0], md.CAPABILITIES)
+            md._write(md.REGISTERED, "Markleaf", None)
+            md.first_run(self.settings)
+            self.assertEqual(md.registration(), md.Registration.CURRENT)
 
     def test_failed_registration_restores_prior_values(self):
         original = ('"old.exe" "%1"', winreg.REG_SZ)
@@ -106,7 +170,7 @@ class AssociationTests(unittest.TestCase):
         self.assertIsNone(md._read(r"Software\Classes\.md", ""))
         self.query.return_value = md.open_command().lower()
         dialog.refresh()
-        self.assertIn("双击打开", dialog.default.text())
+        self.assertEqual(dialog.default.text(), "双击打开 · Markleaf")
         with patch.object(QMessageBox, "question", return_value=QMessageBox.No):
             dialog.toggle.click()
         self.assertEqual(md.registration(), md.Registration.CURRENT)
@@ -119,8 +183,7 @@ class AssociationTests(unittest.TestCase):
         dialog.close()
 
     def test_first_run_only_offers_packaged_app_once(self):
-        from PySide6.QtCore import QSettings
-        settings = QSettings(str(self.folder / "settings.ini"), QSettings.IniFormat)
+        settings = self.settings
         md.first_run(settings)
         self.assertEqual(md.registration(), md.Registration.ABSENT)
         with patch.object(sys, "frozen", True, create=True):

@@ -4,7 +4,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QDialog, QLabel, QMessageBox, QPushButton, QWidget
 
 import md_association as association
-from md_association import Registration
+from md_association import NAME, Registration
 from ui import column, row
 
 
@@ -70,14 +70,14 @@ class AssociationDialog(QDialog):
         self.status.setText(label)
         self.toggle.setText(button)
         self.choose.setEnabled(True)
-        self.default.setText("双击打开 · 墨页" if active else "当前版本未设为默认应用")
+        self.default.setText(f"双击打开 · {NAME}" if active else "当前版本未设为默认应用")
         self.choose.setText("更改默认应用…" if active else "设为默认应用…")
         if state == Registration.OUTDATED:
-            self.hint.setText("更新后，「打开方式」将指向当前目录中的墨页。")
+            self.hint.setText(f"更新后，「打开方式」将指向当前目录中的 {NAME}。")
         elif active:
-            self.hint.setText("移除墨页前，建议先在 Windows 中更改默认应用。")
+            self.hint.setText(f"移除 {NAME} 前，建议先在 Windows 中更改默认应用。")
         else:
-            self.hint.setText("在 Windows 默认应用设置中找到 .md，选择「墨页」。")
+            self.hint.setText(f"在 Windows 默认应用设置中找到 .md，选择「{NAME}」。")
 
     def toggle_registration(self):
         try:
@@ -85,8 +85,8 @@ class AssociationDialog(QDialog):
                 return
             if association.registration() == Registration.CURRENT:
                 if association.is_default() and QMessageBox.question(
-                    self, "移除打开方式", "当前双击 .md 会打开墨页。移除后，Windows 可能需要你重新选择应用。\n"
-                    "仍要从「打开方式」移除墨页吗？", QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+                    self, "移除打开方式", f"当前双击 .md 会打开 {NAME}。移除后，Windows 可能需要你重新选择应用。\n"
+                    f"仍要从「打开方式」移除 {NAME} 吗？", QMessageBox.Yes | QMessageBox.No, QMessageBox.No
                 ) != QMessageBox.Yes:
                     return
                 association.unregister()

@@ -266,6 +266,20 @@ class ShortcutTests(unittest.TestCase):
         self.assertEqual(styled_pdf.keys(), ())
         self.assertFalse(self.win.settings.contains(zoom.setting))
 
+    def test_about_shortcut_survives_rename_and_can_be_reset(self):
+        old = "keymap/帮助 %2F 关于墨页"
+        self.win.settings.setValue(old, "F9")
+        self.win.keymap.load()
+        about = self.command("关于 Markleaf", "帮助")
+        self.assertEqual(about.keys(), ("F9",))
+        self.dialog.reject()
+        self.dialog = self.open_dialog()
+        self.select(about)
+        self.dialog.reset.click()
+        self.dialog.ok.click()
+        self.assertFalse(self.win.settings.contains(old))
+        self.assertEqual(about.keys(), ())
+
     def test_legacy_override_and_menu_only_action(self):
         self.dialog.reject()
         self.win.settings.setValue("bindings/导出为 PDF…", "Ctrl+Alt+W")

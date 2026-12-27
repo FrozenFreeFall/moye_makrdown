@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QApplication, QFrame, QInputDialog, QLabel, QMenu, QMessageBox, QTabBar, QTextEdit,
 )
 
-from guide import GUIDE
+from guide import GUIDE, GUIDE_NAME
 from highlight import MarkdownHighlighter
 from render import Reader
 from storage import Document, write_draft
@@ -37,7 +37,7 @@ class Tab:
         return self.buffer.toRawText().replace("\u2029", "\n")
 
     def name(self):
-        return self.doc.path.name if self.doc.path else ("欢迎使用墨页.md" if self.doc.text == GUIDE else "未命名.md")
+        return self.doc.path.name if self.doc.path else (GUIDE_NAME if self.doc.text == GUIDE else "未命名.md")
 
 
 class Tabs:

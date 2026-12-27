@@ -47,7 +47,7 @@ class GitUiTests(unittest.TestCase):
         self.enterContext(patch.object(QMessageBox, "question", return_value=QMessageBox.Yes))
         self.warn = self.enterContext(patch.object(QMessageBox, "warning"))
         self.info = self.enterContext(patch.object(QMessageBox, "information"))
-        self.root = self.base / "墨页 资料库"
+        self.root = self.base / "Markleaf 资料库"
         self.root.mkdir()
         self.path = self.root / "第一页.md"
         self.path.write_bytes("初稿\n正文\n".encode())
@@ -85,7 +85,7 @@ class GitUiTests(unittest.TestCase):
                 if dialog:
                     dialog.reject()
                 return
-            dialog.name.setText("墨页测试")
+            dialog.name.setText("Markleaf 测试")
             dialog.email.setText("test@example.test")
             configured.append(dialog.local.text())
             dialog.apply.click()

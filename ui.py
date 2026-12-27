@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QFileSystemModel, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
     QStackedWidget, QToolButton, QTreeView, QVBoxLayout, QWidget,
 )
+from branding import APP_NAME
 from icons import icon
 
 
@@ -103,7 +104,7 @@ class Sidebar(QFrame):
         top = row(header, (19, 0, 12, 0), 5)
         logo = QLabel()
         logo.setPixmap(icon("logo", size=32).pixmap(27, 27))
-        brand = QLabel("墨页")
+        brand = QLabel(APP_NAME)
         brand.setObjectName("brand")
         top.addWidget(logo)
         top.addSpacing(2)

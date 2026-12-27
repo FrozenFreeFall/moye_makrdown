@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from about_dialog import AboutDialog
+from branding import ABOUT_TITLE
 from edit_shortcuts import EditShortcuts
 from editor import Editor
 from findbar import FindBar
@@ -241,7 +242,7 @@ class Window(QMainWindow):
             command(".md 文件关联…", None, lambda: AssociationDialog(self).exec())
         menu = self.menus.addMenu("帮助")
         command("使用指南", "F1", self.guide)
-        command("关于墨页", None, lambda: AboutDialog(self).exec())
+        command(ABOUT_TITLE, None, lambda: AboutDialog(self).exec())
 
     def open_find(self, replace=False):
         self.editor.tables.to_source()

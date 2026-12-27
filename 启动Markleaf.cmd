@@ -1,8 +1,8 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-if exist "dist\墨页\墨页.exe" (
-    start "" "dist\墨页\墨页.exe" %*
+if exist "dist\Markleaf\Markleaf.exe" (
+    start "" "dist\Markleaf\Markleaf.exe" %*
     exit /b
 )
 if not exist ".venv\Scripts\pythonw.exe" (

@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import QApplication
 
+from branding import ABOUT_TITLE
 from shortcut_hints import bind_hints
 from table_view import COMMANDS
 
@@ -27,6 +28,9 @@ class Command:
 
     @property
     def legacy(self):
+        # The About action was customizable before the product was renamed.
+        if self.group == "帮助" and self.name == ABOUT_TITLE:
+            return "keymap/帮助 %2F 关于墨页"
         # Old versions keyed only the first shortcut of pre-bound actions by title.
         return "bindings/" + self.action.text() if self.action and self.defaults else None
 

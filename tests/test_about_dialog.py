@@ -33,9 +33,17 @@ class AboutDialogTests(unittest.TestCase):
         self.win.deleteLater()
         self.app.processEvents()
 
+    def test_markleaf_identity_across_the_window(self):
+        self.assertEqual(self.win.findChild(QLabel, "brand").text(), "Markleaf")
+        self.assertEqual(self.win.name(), "欢迎使用 Markleaf.md")
+        self.assertEqual(self.win.tabs.current.name(), self.win.name())
+        self.assertEqual(self.win.windowTitle(), "欢迎使用 Markleaf.md  —  Markleaf")
+        self.assertTrue(self.win.editor.markdown().startswith("# 欢迎使用 Markleaf"))
+        self.assertEqual(self.win.publishing.theme, "Markleaf 原色")
+
     def test_help_menu_in_both_themes_preserves_unsaved_document(self):
         menu = next(a.menu() for a in self.win.menus.actions() if a.text() == "帮助")
-        about = next(a for a in menu.actions() if a.text() == "关于墨页")
+        about = next(a for a in menu.actions() if a.text() == "关于 Markleaf")
         self.win.new()
         self.win.editor.insertPlainText("未保存的文稿")
         for dark in (False, True):
@@ -54,7 +62,7 @@ class AboutDialogTests(unittest.TestCase):
 
                 QTimer.singleShot(0, inspect_dialog)
                 about.trigger()
-                for text in ("墨页", "1.0", "八位一组软件开发工作室"):
+                for text in ("Markleaf", "1.0", "八位一组软件开发工作室"):
                     self.assertIn(text, " ".join(labels))
                 self.assertIsNone(self.app.activeModalWidget())
                 self.assertEqual(self.win.editor.markdown(), "未保存的文稿")
@@ -65,6 +73,7 @@ class AboutDialogTests(unittest.TestCase):
         dialog = AboutDialog(self.win)
         dialog.show()
         self.app.processEvents()
+        self.assertEqual(dialog.windowTitle(), "关于 Markleaf")
         button, = dialog.findChildren(QPushButton, "website")
         self.assertTrue(button.isVisible())
         self.open_url.assert_not_called()

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QLineEdit, QListWidget, QMenu, QMessageBox, QSizePolicy, QVBoxLayout, QWidget,
 )
 
+from branding import APP_NAME
 from git_diff import DiffDialog, HistoryDialog, ROLE, background, button, file_item, label
 from git_extra import check_attachments, confirm_selection
 from git_service import GitError, GitService
@@ -318,7 +319,7 @@ class GitPanel(QWidget):
         self._generation += 1
         token = self._generation
         if not GitService.available():
-            self.inactive("未找到 Git，请安装后重新启动墨页。本地编辑仍然可用。")
+            self.inactive(f"未找到 Git，请安装后重新启动 {APP_NAME}。本地编辑仍然可用。")
         elif not self.root:
             self.inactive("先打开一个知识库，或从远程仓库克隆。")
         elif self.option("disabled"):

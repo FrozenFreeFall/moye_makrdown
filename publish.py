@@ -1,4 +1,4 @@
-"""墨页的本地排版、复制、导出菜单。"""
+"""本地排版、复制和导出菜单。"""
 from functools import partial
 from pathlib import Path
 
@@ -9,12 +9,13 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from branding import APP_NAME
 from publish_files import export_docx, export_epub, export_png
 from render import _page, export_html, export_pdf, validate_css
 
 
 THEMES = {
-    "墨页原色": "",
+    f"{APP_NAME} 原色": "",
     "清墨": "h1,h2,h3,p.h1,p.h2,p.h3,a { color:#16695b; }\n"
           "h2,p.h2 { border-bottom:2px solid #b5d9d2; padding-bottom:6px; }\n"
           "blockquote,td.quote { background-color:#eff8f6; border-left:4px solid #2c917e; }",

@@ -38,7 +38,7 @@ class CodeSyntaxTests(unittest.TestCase):
     def test_java_kotlin_and_xml_across_modes(self):
         text = """```JaVa
 public class Example {
-  String title() { return "墨页"; }
+  String title() { return "中文示例"; }
 }
 // 中文注释
 ```
@@ -47,7 +47,7 @@ fun greet(name: String) = "你好，$name"
 val count = 42
 ~~~
 ```xml
-<TextView android:text="墨页" />
+<TextView android:text="中文示例" />
 ```"""
         self.ed.load(text)
         for source, dark in [(False, False), (True, True), (False, True)]:
@@ -56,7 +56,7 @@ val count = 42
                 (1, "public", Keyword), (1, "Example", Name.Class), (2, "title", Name.Function),
                 (4, "//", Comment), (7, "fun", Keyword), (7, "greet", Name.Function),
                 (7, "你好", String), (8, "42", Number), (11, "TextView", Name.Tag),
-                (11, "android:text", Name.Attribute), (11, "墨页", String),
+                (11, "android:text", Name.Attribute), (11, "中文示例", String),
             ]:
                 self.assertEqual(self.color(row, word), COLORS[token][dark])
             self.assertEqual(self.ed.markdown(), text)
@@ -114,10 +114,10 @@ val count = 42
         reader = Reader()
         self.addCleanup(reader.deleteLater)
         for dark in (False, True):
-            reader.display('```xml\n<App name="墨页" />\n```\n\n```kt\nfun hello() = 42\n```',
+            reader.display('```xml\n<App name="中文示例" />\n```\n\n```kt\nfun hello() = 42\n```',
                            Path.cwd(), dark, 17)
             for word, token in [("App", Name.Tag), ("name", Name.Attribute),
-                                ("墨页", String), ("hello", Name.Function), ("42", Number)]:
+                                ("中文示例", String), ("hello", Name.Function), ("42", Number)]:
                 cursor = reader.document().find(word)
                 self.assertFalse(cursor.isNull())
                 color = cursor.charFormat().foreground().color().name()

@@ -10,7 +10,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from main import _launch_windows
+from main import _data_directory, _launch_windows
 from storage import read_draft
 
 
@@ -36,6 +36,18 @@ class LaunchTests(unittest.TestCase):
             window.close()
             window.deleteLater()
         self.app.processEvents()
+
+    def test_new_and_existing_profile_directories(self):
+        current = self.root / "Markleaf"
+        previous = self.root / "Moye"
+        with patch("main.QStandardPaths.writableLocation", return_value=str(current)):
+            self.assertEqual(_data_directory(), current)
+            previous.mkdir()
+            (previous / "settings.ini").write_text("[General]\ndark=true\n")
+            current.mkdir()
+            self.assertEqual(_data_directory(), previous)
+            (current / "settings.ini").touch()
+            self.assertEqual(_data_directory(), current)
 
     def test_open_and_save_original_by_shortcut(self):
         path = self.root / ("工作 笔记 & 😀" + "abc" * 50 + ".MD")

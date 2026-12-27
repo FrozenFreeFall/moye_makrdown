@@ -1,15 +1,19 @@
-"""Register 墨页 as a per-user Windows handler for .md, leaving the default to Windows."""
+"""Register Markleaf as a per-user Windows handler for .md, leaving the default to Windows."""
 import ctypes
 from ctypes import wintypes
 from enum import Enum, auto
 import os
 from pathlib import Path
+import re
 import sys
 from urllib.parse import quote
 import winreg
 
+from branding import APP_NAME as NAME
 
-NAME = "墨页"
+
+# Keep these IDs stable so existing Windows default-app choices still work.
+LEGACY_NAME = "墨页"
 PROG_ID = "Moye.Markdown"
 DOCUMENT = rf"Software\Classes\{PROG_ID}"
 COMMAND = DOCUMENT + r"\shell\open\command"
@@ -17,7 +21,7 @@ OPEN_WITH = r"Software\Classes\.md\OpenWithProgids"
 REGISTERED = r"Software\RegisteredApplications"
 CAPABILITIES = r"Software\Moye\Capabilities"
 ASSETS = Path(__file__).resolve().parent / "assets"
-APP_ICON = ASSETS / "moye.ico"
+APP_ICON = ASSETS / "markleaf.ico"
 DOC_ICON = ASSETS / "markdown.ico"
 ROOT = winreg.HKEY_CURRENT_USER
 INITIALIZED = "mdAssociationInitialized"
@@ -42,13 +46,13 @@ def open_command():
 def _entries():
     app_icon = f'"{APP_ICON}",0'
     return {
-        (DOCUMENT, ""): "墨页 Markdown 文稿",
+        (DOCUMENT, ""): f"{NAME} Markdown 文稿",
         (DOCUMENT + r"\DefaultIcon", ""): f'"{DOC_ICON}",0',
         (DOCUMENT + r"\Application", "ApplicationName"): NAME,
         (DOCUMENT + r"\Application", "ApplicationIcon"): app_icon,
         (COMMAND, ""): open_command(),
         (CAPABILITIES, "ApplicationName"): NAME,
-        (CAPABILITIES, "ApplicationDescription"): "使用墨页阅读和编辑 Markdown 文稿",
+        (CAPABILITIES, "ApplicationDescription"): f"使用 {NAME} 阅读和编辑 Markdown 文稿",
         (CAPABILITIES, "ApplicationIcon"): app_icon,
         (CAPABILITIES + r"\FileAssociations", ".md"): PROG_ID,
         (REGISTERED, NAME): CAPABILITIES,
@@ -65,6 +69,8 @@ def _read(key, name):
 
 
 def registration():
+    if _read(REGISTERED, LEGACY_NAME) == (CAPABILITIES, winreg.REG_SZ):
+        return Registration.OUTDATED
     entries = _entries()
     actual = {item: _read(*item) for item in entries}
     if not any(actual.values()):
@@ -105,21 +111,25 @@ def _notify():
 
 def _update(add):
     entries = _entries()
+    legacy = (REGISTERED, LEGACY_NAME)
+    entries[legacy] = CAPABILITIES  # Only remove our old alias, never create it.
     before = {item: _read(*item) for item in entries}
     if add and before[REGISTERED, NAME] not in (None, (CAPABILITIES, winreg.REG_SZ)):
-        raise OSError("另一程序已使用「墨页」这个名称，未更改其注册信息。")
+        raise OSError(f"另一程序已使用「{NAME}」这个名称，未更改其注册信息。")
     if not add and before[COMMAND, ""] not in (None, (open_command(), winreg.REG_SZ)):
-        raise OSError("打开方式指向另一份墨页，请在对应版本中移除。")
+        raise OSError(f"打开方式指向另一份 {NAME}，请在对应版本中移除。")
     changed = []
     try:
         for item, data in entries.items():
             value = (data, winreg.REG_SZ)
-            if add and before[item] != value:
-                _write(*item, value)
-            elif not add and before[item] == value:
-                _write(*item, None)
+            if add and item != legacy:
+                if before[item] == value:
+                    continue
+            elif before[item] == value:
+                value = None
             else:
                 continue
+            _write(*item, value)
             changed.append(item)
     except OSError:
         for item in reversed(changed):
@@ -133,7 +143,7 @@ def _update(add):
 
 def register():
     if not (APP_ICON.is_file() and DOC_ICON.is_file()):
-        raise OSError("缺少墨页图标，请检查程序文件是否完整。")
+        raise OSError(f"缺少 {NAME} 图标，请检查程序文件是否完整。")
     _update(True)
 
 
@@ -141,17 +151,41 @@ def unregister():
     _update(False)
 
 
-def first_run(settings):
-    """Offer the portable app once. Never reclaim a removed or moved registration."""
-    if not getattr(sys, "frozen", False) or settings.contains(INITIALIZED):
-        return
+def _can_rename():
+    """Only migrate the old packaged handler if it is ours and no other copy uses it."""
+    if (_read(REGISTERED, LEGACY_NAME) != (CAPABILITIES, winreg.REG_SZ)
+            or _read(CAPABILITIES, "ApplicationName") != (LEGACY_NAME, winreg.REG_SZ)
+            or _read(CAPABILITIES + r"\FileAssociations", ".md") != (PROG_ID, winreg.REG_SZ)
+            or _read(OPEN_WITH, PROG_ID) != ("", winreg.REG_SZ)):
+        return False
+    command = _read(COMMAND, "")
+    if not command or command[1] != winreg.REG_SZ:
+        return False
+    if command[0].casefold() == open_command().casefold():
+        return True
+    match = re.fullmatch(r'"([^"]+\\墨页\.exe)" "%1"', command[0], re.IGNORECASE)
+    if not match or not Path(match[1]).is_absolute():
+        return False
     try:
-        if registration() == Registration.ABSENT:
+        Path(match[1]).stat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def first_run(settings):
+    """Offer the portable app once. Never reclaim an explicitly removed registration."""
+    if not getattr(sys, "frozen", False):
+        return
+    initialized = settings.contains(INITIALIZED)
+    try:
+        if _can_rename() or (not initialized and registration() == Registration.ABSENT):
             register()
     except OSError:
         # A read-only profile must not prevent opening a document. Settings allows retry.
         return
-    settings.setValue(INITIALIZED, True)
+    if not initialized:
+        settings.setValue(INITIALIZED, True)
 
 
 def _query(kind):

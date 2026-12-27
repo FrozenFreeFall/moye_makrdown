@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QPushButton, QWidget,
 )
 
+from branding import ABOUT_TITLE, APP_NAME, APP_VERSION
 from icons import icon
 from ui import Hills, column, row
 
@@ -16,7 +17,7 @@ WEBSITE = "https://frozenfreefall.github.io/lddev/"
 class AboutDialog(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
-        self.setWindowTitle("关于墨页")
+        self.setWindowTitle(ABOUT_TITLE)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         layout = column(self)
         layout.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
@@ -31,10 +32,10 @@ class AboutDialog(QDialog):
         identity = column(product, spacing=3)
         title = QWidget()
         names = row(title, spacing=11)
-        name = QLabel("墨页")
+        name = QLabel(APP_NAME)
         name.setObjectName("aboutName")
         names.addWidget(name)
-        version = QLabel("版本 1.0")
+        version = QLabel(f"版本 {APP_VERSION}")
         version.setObjectName("aboutVersion")
         names.addWidget(version, 0, Qt.AlignmentFlag.AlignVCenter)
         names.addStretch()

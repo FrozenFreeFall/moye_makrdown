@@ -177,7 +177,7 @@ class WritingTests(TestCase):
     def test_table_clipboard_template_and_cleanup(self):
         self.assertIn(r"a\|b", tsv_table('甲\t乙\n"a|b"\t"多\n行"\n'))
         self.assertIn("多<br>行", tsv_table('甲\t乙\n1\t"多\n行"\n'))
-        self.assertEqual(expand("{{标题}} · {{作者}}", "论文", "墨页"), "论文 · 墨页")
+        self.assertEqual(expand("{{标题}} · {{作者}}", "论文", "Markleaf"), "论文 · Markleaf")
         self.assertEqual(normalize("使用Qt写作,可以\n~~~\n使用Qt\n~~~\n"),
                          "使用 Qt 写作，可以\n~~~\n使用Qt\n~~~\n")
         self.assertEqual(move_lines("甲\n乙\n", 0, 1, 2), ("乙\n甲\n", 1))

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 from urllib.parse import urlsplit
 
+from branding import APP_NAME
 from storage import _decode, _normalize, atomic_write
 
 
@@ -99,7 +100,7 @@ class GitService:
             raise GitError("请先在知识库根目录初始化 Git 仓库。")
         git = shutil.which("git")
         if not git:
-            raise GitError("未找到 Git。请安装 Git 并重新启动墨页。")
+            raise GitError(f"未找到 Git。请安装 Git 并重新启动 {APP_NAME}。")
         env = os.environ.copy()
         for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
                     "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"):
