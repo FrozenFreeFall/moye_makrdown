@@ -45,7 +45,8 @@ class PictureResizeTests(unittest.TestCase):
         image, grip, _, _ = e._pictures[0]
         position = grip.center().toPoint()
         end = position + QPoint(50, 0)
-        expected = round(image.width() + 100)
+        self.assertEqual(image.left(), 0)
+        expected = round(image.width() + 50)
         QTest.mousePress(e.viewport(), Qt.LeftButton, pos=position)
         QTest.mouseMove(e.viewport(), end)
         self.app.processEvents()

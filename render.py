@@ -31,6 +31,23 @@ from storage import atomic_write
 
 _CELL_BREAK = re.compile(r"<br[ \t]*/?>", re.IGNORECASE)
 IMAGE_WIDTH = re.compile(r"(?<!\S)width=([1-9][0-9]{0,3})(?:px)?(?=\s|$)", re.IGNORECASE)
+MARKDOWN_IMAGE_LIMIT = QSize(2048, 3072)
+
+
+def preview_width(view) -> int:
+    """Reserve the scrollbar once, whether or not the document currently needs it."""
+    # Using the live viewport can make a near-fitting image alternate between
+    # two heights as the scrollbar appears and disappears.
+    inset = max(20, view.verticalScrollBar().sizeHint().width())
+    return max(1, view.maximumViewportSize().width() - inset)
+
+
+def image_display_size(original, max_width: int, requested=None) -> QSize:
+    """Fit a Markdown image to the column, allowing enlargement only by request."""
+    ratio = original.width() / original.height()
+    width = min(max_width, requested or original.width(), round(1.35 * max_width * ratio))
+    width = max(1, int(width))
+    return QSize(width, max(1, round(width / ratio)))
 
 
 def image_width(title):
@@ -121,7 +138,7 @@ def local_image(src: str, base: Path, limit: QSize) -> QImage | None:
 
 
 def _image(src: str, base: Path, max_width: int, requested=None) -> tuple[str, int] | None:
-    image = local_image(src, base, QSize(2048, 3072))
+    image = local_image(src, base, MARKDOWN_IMAGE_LIMIT)
     if image is None:
         return None
     png = QBuffer()
@@ -129,9 +146,8 @@ def _image(src: str, base: Path, max_width: int, requested=None) -> tuple[str, i
     if image.isNull() or not image.save(png, "PNG"):
         return None
     data = b64encode(png.data()).decode("ascii")
-    display_width = min(max_width, requested or image.width(),
-                        round(1.35 * max_width * image.width() / image.height()))
-    return f"data:image/png;base64,{data}", max(1, display_width)
+    size = image_display_size(image.size(), max_width, requested)
+    return f"data:image/png;base64,{data}", size.width()
 
 
 class _Renderer(RendererHTML):
@@ -370,6 +386,7 @@ class Reader(QTextBrowser):
         self._anchors = []
         self._context = None
         self._last_page = None
+        self._page_width = 0
         self._resize = QTimer(self, singleShot=True, interval=120)
         self._resize.timeout.connect(self._redisplay)
         self._snippets = []
@@ -404,18 +421,22 @@ class Reader(QTextBrowser):
         self._resize.stop()
         self._last_page = (text, base, dark, size, code_theme)
         self._snippets.clear()
+        self._page_width = preview_width(self)
         page, self._anchors = _page(text, base, "", dark=dark, size=size,
                                     numbers=self.numbers, snippets=self._snippets, code_theme=code_theme,
-                                    qt_width=max(200, self.viewport().width() - 20),
+                                    qt_width=self._page_width,
                                     html_context=html_context)
         set_qt_page(self, page)
         self.verticalScrollBar().setValue(0)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if (self._last_page and event.oldSize().width() != event.size().width()
-                and re.search(r"<(?:img|picture|table)\b", self._last_page[0], re.I)):
-            self._resize.start()
+        if self._last_page and event.oldSize().width() != event.size().width():
+            text = self._last_page[0]
+            if preview_width(self) == self._page_width:
+                self._resize.stop()
+            elif "![" in text or re.search(r"<(?:img|picture|table)\b", text, re.I):
+                self._resize.start()
 
     def _redisplay(self):
         if self._last_page and isValid(self._context):

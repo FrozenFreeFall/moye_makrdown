@@ -53,7 +53,8 @@ class AppWindow(Window):
         self.editor.commitRequested.connect(lambda: self.workspace.git_command("commit"))
         self.close_timer = QTimer(self, singleShot=True, interval=300)
         self.close_timer.timeout.connect(self.close)
-        self.editor.body_family = self.settings.value("bodyFamily", "Microsoft YaHei")
+        default_family = "Microsoft YaHei" if sys.platform == "win32" else QApplication.font().family()
+        self.editor.body_family = self.settings.value("bodyFamily", default_family)
         self.editor.line_distance = self.settings.value("leading", 5, type=int)
         self.load(Document())
         self.tabs = Tabs(self)
@@ -457,7 +458,7 @@ def main():
                 traceback.print_exc()
             return 1
     app.setStyle("Fusion")
-    font = QFont("Microsoft YaHei UI")
+    font = QFont("Microsoft YaHei UI") if sys.platform == "win32" else app.font()
     font.setPixelSize(14)
     app.setFont(font)
     translator = QTranslator()

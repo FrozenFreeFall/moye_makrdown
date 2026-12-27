@@ -91,7 +91,7 @@ def find_html(text):
 
 
 @lru_cache(maxsize=256)
-def _spacer_pixels(height):
+def spacer_pixels(height):
     font = QFont("Microsoft YaHei")
     # QTextDocument includes positive font leading in the transparent spacer.
     font.setStretch(1)
@@ -104,8 +104,8 @@ def _spacer_pixels(height):
 class HtmlLayout:
     """A separate QTextDocument keeps rich formatting out of undo and save."""
 
-    def __init__(self, source, key, context, width, base, dark, size, theme):
-        page, _ = _page(source, base, "", qt_width=width, dark=dark, size=size,
+    def __init__(self, source, key, context, width, preview_width, base, dark, size, theme):
+        page, _ = _page(source, base, "", qt_width=preview_width, dark=dark, size=size,
                         code_theme=resolve_theme(theme, dark), html_context=context,
                         html_key=key)
         self.document = doc = QTextDocument()
@@ -167,7 +167,8 @@ class HtmlPreviews:
         hl = self.hl
         # Only disclosures need distinct identities for identical fragments.
         key = str(fragment.first) if "<details" in fragment.source.lower() else ""
-        return fragment.source, key, self.context, self.width, hl.base, hl.dark, hl.size, hl.code_theme.key
+        return (fragment.source, key, self.context, self.width, hl.preview_width,
+                hl.base, hl.dark, hl.size, hl.code_theme.key)
 
     def layout(self, fragment):
         return self._layout(*self._key(fragment))
@@ -177,4 +178,4 @@ class HtmlPreviews:
         rows = fragment.last - fragment.first + 1
         fmt = block.blockFormat()
         gap = fmt.lineHeight() if fmt.lineHeightType() == QTextBlockFormat.LineDistanceHeight.value else 0
-        return _spacer_pixels(ceil((height - gap * (rows - 1)) / rows))
+        return spacer_pixels(ceil((height - gap * (rows - 1)) / rows))

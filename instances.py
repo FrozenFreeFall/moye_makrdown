@@ -125,7 +125,8 @@ class LaunchServer(QLocalServer):
             socket.setReadBufferSize(_LIMIT + 1)
             socket.disconnected.connect(socket.deleteLater)
             timeout = QTimer(socket, singleShot=True)
-            timeout.timeout.connect(socket.abort)
+            # Accepted sockets may lack a Python slot wrapper for abort() on Linux.
+            timeout.timeout.connect(lambda s=socket: s.abort())
             timeout.start(_TIMEOUT)
             socket.readyRead.connect(lambda s=socket: self._read(s))
             self._read(socket)

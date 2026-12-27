@@ -69,7 +69,7 @@ class EditorHtmlTests(unittest.TestCase):
             point = rect.center().toPoint()
             y = round(18 * scale)
             columns = [x for x in range(view.width()) if view.pixelColor(x, y) == ink]
-            self.assertAlmostEqual(len(columns) / scale, self.ed.viewport().width() * .6, delta=5)
+            self.assertAlmostEqual(len(columns) / scale, (self.ed.viewport().width() - 20) * .6, delta=2)
             self.assertAlmostEqual((columns[0] + columns[-1]) / (2 * scale), point.x(), delta=3)
             with patch.object(QToolTip, "showText") as tooltip:
                 event = QHelpEvent(QEvent.ToolTip, point, self.ed.viewport().mapToGlobal(point))

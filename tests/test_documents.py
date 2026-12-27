@@ -138,6 +138,18 @@ class TabTests(TestCase):
         self.assertEqual(sum(t.dirty for t in self.tabs.ordered()), 2)
         self.assertEqual([x[0] for x in unknown_words(self.w)], ["helllo"])
 
+    def test_snapshot_paths_respect_filename_case(self):
+        history = self.w.history
+        upper, lower = self.base / "A.md", self.base / "a.md"
+        history.record(upper, "A")
+        if os.name == "nt":
+            self.assertEqual(history.entries(lower), history.entries(upper))
+        else:
+            self.assertFalse(history.entries(lower))
+            history.record(lower, "a")
+            self.assertEqual(len(history.entries(upper)), 1)
+            self.assertNotEqual(history.entries(upper), history.entries(lower))
+
     def test_snapshots_and_slash(self):
         p = self.files[0]
         initial = self.ed.markdown()

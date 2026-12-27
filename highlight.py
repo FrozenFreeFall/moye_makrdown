@@ -5,14 +5,13 @@ from contextlib import contextmanager
 from functools import lru_cache
 from math import ceil
 
-from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextBlockUserData, QTextCharFormat
 
 from code_syntax import MAX_CODE_CHARS, code_tokens, language_name
 from code_themes import resolve_theme
-from html_preview import HtmlPreviews, find_html
+from html_preview import HtmlPreviews, find_html, spacer_pixels
 from math_preview import find_formulas
-from render import IMAGE_WIDTH, image_width, local_image
+from render import IMAGE_WIDTH, MARKDOWN_IMAGE_LIMIT, image_display_size, image_width, local_image
 from rich_md import MARK, MARK_INK, MARK_PAPER, TOC_LINE
 
 HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+|$)")
@@ -60,15 +59,6 @@ def with_image_width(line, width):
     if not updated:
         return line[:match.start("attr")] + line[match.end("attr"):]
     return line[:match.start("title")] + updated + line[match.end("title"):]
-
-
-def picture_size(line, image):
-    match = PICTURE.fullmatch(line)
-    requested = image_width(match["title"]) if match else None
-    if requested:
-        # Keep tall scans manageable while editing. Export still uses the requested width.
-        return image.size().scaled(QSize(requested, 1024), Qt.KeepAspectRatio)
-    return image.size().boundedTo(image.size().scaled(QSize(790, 300), Qt.KeepAspectRatio))
 
 
 def units(text):
@@ -224,8 +214,10 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         self.active = -1
         self.source = False
         self.base = None
-        self.thumbnail = lru_cache(maxsize=20)(
-            lambda src: local_image(src, self.base, QSize(1024, 900)))
+        self.preview_width = 640
+        # Cache only a few reader-resolution bitmaps per open document.
+        self.thumbnail = lru_cache(maxsize=4)(
+            lambda src: local_image(src, self.base, MARKDOWN_IMAGE_LIMIT))
         self._fences = {}
         self._openings = []
         self.formulas = {}
@@ -315,7 +307,10 @@ class MarkdownHighlighter(QSyntaxHighlighter):
 
     def picture(self, line):
         match = PICTURE.fullmatch(line) if self.base else None
-        return self.thumbnail(match[1] or match[2]) if match else None
+        if not match or (image := self.thumbnail(match[1] or match[2])) is None:
+            return None
+        size = image_display_size(image.size(), self.preview_width, image_width(match["title"]))
+        return image, size
 
     def toc(self, row, line):
         if (not self.source and row != self.active and row in self.tocs
@@ -345,9 +340,11 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         self.hidden.setFontStretch(1)
 
     def set_active(self, number):
+        """Return whether revealing or restoring a preview can move later blocks."""
         if self.active == number:
-            return
+            return False
         old, self.active = self.active, number
+        layout_changed = False
         if not self.source:
             rows = {old, number}
             for n in (old, number):
@@ -359,7 +356,10 @@ class MarkdownHighlighter(QSyntaxHighlighter):
                 if n >= 0:
                     block = self.document().findBlockByNumber(n)
                     if block.isValid():
+                        if n in self.tocs or n in self.html.rows or PICTURE.fullmatch(block.text()):
+                            layout_changed = True
                         self.rehighlightBlock(block)
+        return layout_changed
 
     def _spacer(self, height, width=0):
         font = QFont("Microsoft YaHei")
@@ -367,6 +367,9 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         font.setStretch(1)
         if width:
             font.setLetterSpacing(QFont.AbsoluteSpacing, width)
+        else:
+            # A tall transparent glyph must not wrap the rest of the source line.
+            font.setLetterSpacing(QFont.PercentageSpacing, 1)
         fmt = QTextCharFormat(self.hidden)
         fmt.setFont(font)
         return fmt
@@ -442,11 +445,11 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         if RULE.fullmatch(line):
             paint(0, len(line), delimiter)
             return
-        if not active and (image := self.picture(line)) is not None:
+        if not active and (picture := self.picture(line)) is not None:
             # A transparent leading glyph reserves height without adding objects
             # or recording a document mutation in the undo stack.
-            height = picture_size(line, image).height()
-            paint(0, 1, self._spacer(max(size, height)))
+            height = picture[1].height()
+            paint(0, 1, self._spacer(max(size, spacer_pixels(height))))
             paint(1, len(line), self.hidden)
             return
 

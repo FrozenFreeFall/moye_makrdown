@@ -1,8 +1,8 @@
 # Markleaf
 
-Markleaf 是一款面向中文写作的 **Windows 本地 Markdown 编辑器**。打开 `.md` 文件就能写，也可以把整个笔记文件夹作为知识库。编辑、预览和导出都可离线完成，原稿保留为普通文本。
+Markleaf 是一款面向中文写作的**本地 Markdown 编辑器**，支持 Windows 和 Linux。打开 `.md` 文件就能写，也可以把整个笔记文件夹作为知识库。编辑、预览和导出都可离线完成，原稿保留为普通文本。
 
-[下载 Windows x64 便携版](https://github.com/FrozenFreeFall/moye_makrdown/releases/latest) · [快速开始](#在-windows-上使用) · [常用快捷键](#常用操作) · [运行与打包](#运行源码与打包) · [工作室官网](https://frozenfreefall.github.io/lddev/)
+[下载 Windows x64 便携版](https://github.com/FrozenFreeFall/moye_makrdown/releases/latest) · [Windows 快速开始](#在-windows-上使用) · [Linux 快速开始](docs/Linux.md) · [常用快捷键](#常用操作) · [运行与打包](#运行源码与打包) · [工作室官网](https://frozenfreefall.github.io/lddev/)
 
 ## 功能速览
 
@@ -40,7 +40,7 @@ Markleaf 是一款面向中文写作的 **Windows 本地 Markdown 编辑器**。
 
 ### 用 Markleaf 打开 .md 文件
 
-便携版首次运行会将 Markleaf 加入当前账户的「打开方式」。要双击打开 `.md`，进入「设置 → .md 文件关联 → 设为默认应用」，再到 Windows 设置里为 `.md` 选择 Markleaf。
+Windows 便携版首次运行会将 Markleaf 加入当前账户的「打开方式」。要双击打开 `.md`，进入「设置 → .md 文件关联 → 设为默认应用」，再到 Windows 设置里为 `.md` 选择 Markleaf。
 
 从源码运行时可手动添加打开方式。移动或删除程序时可在此更新或移除关联。
 
@@ -253,7 +253,25 @@ Markleaf 提交时排除 `.moye`。克隆可取回已提交的文稿和附件，
 
 ## 运行源码与打包
 
-Markleaf 基于 Python 和 PySide6 开发。建议使用 Windows x64 和 Python 3.12–3.14。Python 3.11 环境不启用 Mermaid 渲染。
+Markleaf 基于 Python 和 PySide6 开发。建议使用 Python 3.12–3.14。Python 3.11 环境不启用 Mermaid 渲染。
+
+### Linux x64
+
+在 Windows 或 Linux 上使用 Python 3.12 及以上版本和 pip 构建。脚本下载并校验 Linux 版 CPython，按 `requirements.txt` 获取 Linux 依赖，输出 `dist/Markleaf-Linux-x64.tar.gz`。Linux x64 主机会在打包时自动运行离屏自检。在 Windows 上构建后，可按[便携版说明](docs/Linux.md)在目标系统上自检。
+
+```sh
+python3 tools/build_linux.py
+```
+
+Windows 下可将 `python3` 换为 `.\.venv\Scripts\python.exe`。要在 Linux 上从源码运行，可在仓库根目录执行以下命令。
+
+```sh
+python3 -m venv .venv-linux
+.venv-linux/bin/python -m pip install -r requirements.txt
+.venv-linux/bin/python main.py
+```
+
+### Windows x64
 
 双击仓库根目录的 `启动Markleaf.cmd` 会优先运行已打包的程序。找不到程序时改用源码，首次没有虚拟环境时会创建环境并联网安装依赖。也可以在项目根目录用 PowerShell 手动运行。
 

@@ -4,6 +4,7 @@ from difflib import unified_diff
 from hashlib import sha256
 from pathlib import Path
 import gzip
+import os
 
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout,
@@ -25,7 +26,10 @@ class History:
         enable.toggled.connect(lambda b: w.settings.setValue("snapshots", b))
 
     def folder(self, path):
-        return self.root / sha256(str(path.resolve()).casefold().encode()).hexdigest()
+        name = str(path.resolve())
+        if os.name == "nt":  # Preserve existing Windows history keys.
+            name = name.casefold()
+        return self.root / sha256(name.encode()).hexdigest()
 
     def entries(self, path):
         return sorted(self.folder(path).glob("*.md.gz"), reverse=True)

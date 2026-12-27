@@ -12,7 +12,8 @@ from PySide6.QtWidgets import QApplication, QInputDialog, QTextEdit, QToolTip
 
 from code_syntax import CODE_LANGUAGES, language_name
 from highlight import FENCE, HEADING, MONO, PREFIX, RULE, MarkdownHighlighter, in_fence, units
-from highlight import picture_size, with_image_width
+from highlight import with_image_width
+from render import image_display_size, preview_width
 from table_controller import TableController
 from toc_preview import TocPreview
 
@@ -104,8 +105,8 @@ class Editor(SourceEdit):
         self._pictures = []
         self._equations = []
         self._html_hits = []
-        self._html_resize = QTimer(self, singleShot=True, interval=0)
-        self._html_resize.timeout.connect(self._resize_html)
+        self._preview_resize = QTimer(self, singleShot=True, interval=0)
+        self._preview_resize.timeout.connect(self._resize_previews)
         self._toc_links = []
         self._picture_drag = None
         self.viewport().setMouseTracking(True)
@@ -120,14 +121,8 @@ class Editor(SourceEdit):
             self.edited.emit()
 
     def track_cursor(self):
-        if not self._loading:
-            hl = self.highlighter
-            old, row = hl.active, self.textCursor().blockNumber()
-            hl.set_active(row)
-            if old != row and (old in hl.tocs or row in hl.tocs
-                               or old in hl.html.rows or row in hl.html.rows):
-                self.tables.position()
-                self.viewport().update()
+        if not self._loading and self.highlighter.set_active(self.textCursor().blockNumber()):
+            self._preview_changed()
 
     @property
     def html_context(self):
@@ -137,21 +132,39 @@ class Editor(SourceEdit):
         super().resizeEvent(event)
         # Changing layout during QTextEdit's scrollbar calculation can cause
         # re-entrant resize events. Coalesce them and use the final width.
-        if hasattr(self, "_html_resize"):
-            self._html_resize.start()
+        if hasattr(self, "_preview_resize"):
+            self._preview_resize.start()
 
-    def _resize_html(self):
-        html = self.highlighter.html
-        width = max(32, self.viewport().width() - 2)
-        if width != html.width:
-            html.width = width
-            if html.rows and not self.highlighter.source:
-                html.refresh()
-                self._html_changed()
+    def _sync_preview_width(self):
+        hl = self.highlighter
+        width = preview_width(self)
+        viewport = max(1, self.viewport().width())
+        changed = width != hl.preview_width or (bool(hl.html.rows) and viewport != hl.html.width)
+        hl.preview_width, hl.html.width = width, viewport
+        return changed
+
+    def _resize_previews(self):
+        hl = self.highlighter
+        if not self._sync_preview_width() or hl.source:
+            return
+        if hl.html.rows:
+            hl.html.refresh()  # Rehighlights the entire document, including pictures.
+        else:
+            # Only image rows need new spacers in a plain Markdown document.
+            doc = self.document()
+            cursor = doc.find("![")
+            if cursor.isNull():
+                return
+            with hl.batch_layout():
+                while not cursor.isNull():
+                    block = cursor.block()
+                    hl.rehighlightBlock(block)
+                    cursor = doc.find("![", block.position() + block.length())
+        self._preview_changed()
 
     @Slot()
-    def _html_changed(self):
-        # A disclosure or a downloaded image can move the table widgets below it.
+    def _preview_changed(self):
+        # Changes to a preview's height also move the table widgets below it.
         self.tables.position()
         self.viewport().update()
 
@@ -181,7 +194,7 @@ class Editor(SourceEdit):
         hl = self.highlighter
         self._toc_links.clear()
         self._html_hits.clear()
-        hl.html.width = max(32, self.viewport().width() - 2)
+        self._sync_preview_width()
         hl.configure(size, dark, code_theme)
         hl.source = source
         font = QFont()
@@ -199,8 +212,8 @@ class Editor(SourceEdit):
         self._equations.clear()
         self._html_hits.clear()
         self.highlighter.html.reset()
-        self.html_context.changed.connect(self._html_changed, Qt.UniqueConnection)
-        self.highlighter.html.width = max(32, self.viewport().width() - 2)
+        self.html_context.changed.connect(self._preview_changed, Qt.UniqueConnection)
+        self._sync_preview_width()
         self._toc_links.clear()
         self.highlighter.tocs.clear()
         self.tables.reset()
@@ -555,7 +568,7 @@ class Editor(SourceEdit):
         if self._picture_drag:
             _, _, original, _, width = self._picture_drag
             rect = QRectF(0, 0, width, width * original.height() / original.width())
-            rect.moveCenter(original.center())
+            rect.moveTopLeft(original.topLeft())
             with QPainter(self.viewport()) as painter:
                 painter.setPen(QPen(QColor(self.highlighter.accent), 2, Qt.DashLine))
                 painter.drawRect(rect)
@@ -596,13 +609,11 @@ class Editor(SourceEdit):
                 formula = equations[0]
                 if row == max(first_visible, formula.first):
                     self._paint_equation(p, formula, scroll)
-            elif not active and (image := hl.picture(line)) is not None:
-                size = picture_size(line, image)
-                if size.isEmpty():
-                    continue
+            elif not active and (picture := hl.picture(line)) is not None:
+                image, size = picture
+                # Stay inside the old row until a pending resize has reflowed it.
                 scale = min(1, width / size.width(), rect.height() / size.height())
-                destination = QRectF(0, 0, size.width()*scale, size.height()*scale)
-                destination.moveCenter(rect.center())
+                destination = QRectF(rect.left(), rect.top(), size.width()*scale, size.height()*scale)
                 p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
                 p.drawImage(destination, image)
                 if not self.isReadOnly() and destination.width() > 0:
@@ -842,9 +853,10 @@ class Editor(SourceEdit):
     def _drag_width(self, position):
         _, _, image, start, _ = self._picture_drag
         dx, dy = position.x() - start.x(), position.y() - start.y()
-        # The image is centered so moving one edge changes both halves.
+        # The upper left corner stays fixed while the lower right follows the pointer.
         delta = dx if abs(dx) >= abs(dy) else dy * image.width() / image.height()
-        return max(16, min(max(16, self.viewport().width()), round(image.width() + 2 * delta)))
+        requested = max(16, min(4096, round(image.width() + delta)))
+        return image_display_size(image.size(), preview_width(self), requested).width()
 
     def mouseMoveEvent(self, event):
         if self._picture_drag:
