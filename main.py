@@ -11,7 +11,9 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from branding import APP_NAME, APP_VERSION
 from guide import GUIDE, GUIDE_NAME
+from instances import route_launch
 from render import export_html, export_pdf
+from startup_dialog import single_instance_enabled
 from storage import Document, ExternalChangeError, atomic_write, read_draft, write_draft
 from window import Window
 from workspace import Workspace
@@ -31,6 +33,7 @@ class AppWindow(Window):
     def __init__(self, data_dir, path=None):
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(exist_ok=True, parents=True)
+        self.launch_server = None
         super().__init__(QSettings(str(self.data_dir / "settings.ini"), QSettings.Format.IniFormat))
         self.dirty = False
         self.draft = self.data_dir / f"draft-{uuid4().hex}.json"
@@ -227,7 +230,7 @@ class AppWindow(Window):
             self.settings.setValue("folder", folder)
             self.sidebar.set_folder(Path(folder))
 
-    def open_file(self, path=None):
+    def open_file(self, path=None, *, replace_blank=True):
         if path is None:
             filename, _ = QFileDialog.getOpenFileName(self, "打开文稿", str(self.folder()), FILES)
             if not filename:
@@ -240,7 +243,7 @@ class AppWindow(Window):
             if t := self.tabs.find(path.resolve()):
                 self.tabs.activate(t)
             else:
-                self.tabs.open(Document.load(path))
+                self.tabs.open(Document.load(path), replace_blank=replace_blank)
             self.remember()
         except (OSError, ValueError) as error:
             QMessageBox.warning(self, "无法打开文稿", f"{path}\n{error}")
@@ -322,7 +325,8 @@ class AppWindow(Window):
                     Document().save(target, text)
             else:
                 exporter = export_pdf if kind == "pdf" else export_html
-                exporter(target, text, self.base() if current else folder, title)
+                exporter(target, text, self.base() if current else folder, title, code_theme=self.code_theme,
+                         html_context=self.editor.html_context if current else None)
             QMessageBox.information(self, "导出完成", f"已保存到\n{target}")
         except (ValueError, OSError, RuntimeError) as error:
             QMessageBox.warning(self, "无法导出", str(error))
@@ -377,6 +381,11 @@ class AppWindow(Window):
         if not self.tabs.save_all(closing=True):
             event.ignore()
             return
+        # An external open can arrive while the Save Changes dialog is running.
+        # Let it finish in this window before allowing the app to quit.
+        if self.launch_server is not None and self.launch_server.pending:
+            event.ignore()
+            return
         if self.workspace.git.is_busy():
             event.ignore()
             self.close_timer.start()
@@ -391,9 +400,22 @@ class AppWindow(Window):
         event.accept()
 
 
-def _launch_windows(data, paths):
-    # Explorer can pass several files at once. Each needs its own draft and save target.
-    return [AppWindow(data, path) for path in paths or [None]]
+def _single_instance(data):
+    settings = QSettings(str(data / "settings.ini"), QSettings.Format.IniFormat)
+    return single_instance_enabled(settings)
+
+
+def _launch_windows(data, paths, *, single=None):
+    if single is None:
+        single = _single_instance(data)
+    if not single or not paths:
+        return [AppWindow(data, path) for path in paths or [None]]
+    # Pass the first path at construction so an explicit open never restores
+    # the previous session. All remaining files use normal tab deduplication.
+    window = AppWindow(data, paths[0])
+    for path in paths[1:]:
+        window.open_file(Path(path))
+    return [window]
 
 
 def _data_directory():
@@ -416,6 +438,8 @@ def main():
         try:
             with tempfile.TemporaryDirectory() as root:
                 window = AppWindow(Path(root))
+                listener = route_launch(Path(root), [], True)
+                listener.close()
                 window.new()
                 window.editor.insertPlainText("# 本地测试")
                 window.editor.undo()
@@ -440,11 +464,19 @@ def main():
     if translator.load("qtbase_zh_CN", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
         app.installTranslator(translator)
     data = _data_directory()
+    server = None
     try:
         # Qt can replace characters outside the Windows code page with '?'.
-        windows = _launch_windows(data, sys.argv[1:])
+        paths = sys.argv[1:]
+        single = _single_instance(data)
+        server = route_launch(data, paths, single)
+        if server is None:
+            return 0
+        windows = _launch_windows(data, paths, single=single)
     except OSError as error:
-        QMessageBox.critical(None, f"{APP_NAME} 无法启动", f"无法访问应用数据目录 {data}\n{error}")
+        if server is not None:
+            server.close()
+        QMessageBox.critical(None, f"{APP_NAME} 无法启动", str(error))
         return 1
     if sys.platform == "win32":
         from md_association import first_run
@@ -453,6 +485,8 @@ def main():
         window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         window.show()
         window.editor.setFocus()
+    server.attach(windows)
+    app.aboutToQuit.connect(server.close)
     return app.exec()
 
 

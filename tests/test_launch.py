@@ -1,15 +1,20 @@
 """Open documents the same way as Explorer's file association command."""
+import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import Qt
+from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
+from instances import route_launch
 from main import _data_directory, _launch_windows
 from storage import read_draft
 
@@ -32,6 +37,8 @@ class LaunchTests(unittest.TestCase):
 
     def tearDown(self):
         for window in self.windows:
+            for tab in window.tabs.ordered():
+                tab.dirty = False
             window.dirty = False
             window.close()
             window.deleteLater()
@@ -67,6 +74,8 @@ class LaunchTests(unittest.TestCase):
 
     def test_multiple_paths_leave_live_draft_alone(self):
         original, = self.launch()
+        original.settings.setValue("singleInstance", False)
+        original.settings.sync()
         original.new()
         original.editor.insertPlainText("保留这份草稿")
         self.assertTrue(original.backup())
@@ -82,6 +91,64 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(read_draft(original.draft)[1], "保留这份草稿")
         self.assertTrue(a.save())
         self.assertEqual(a.recent_paths, [str(first), str(second)])
+
+    def test_default_opens_one_tab_per_distinct_path(self):
+        first, second = self.root / "一.md", self.root / "二.md"
+        first.write_bytes(b"one")
+        second.write_bytes(b"two")
+        window, = self.launch(first, second, first)
+        self.assertEqual([t.doc.path for t in window.tabs.ordered()], [first, second])
+        self.assertEqual(window.doc.path, first)
+
+    def test_incoming_open_waits_for_dialog_and_preserves_empty_tab(self):
+        window, = self.launch()
+        window.show()
+        window.new()
+        original = window.tabs.current
+        second = self.root / "二 😀.md"
+        second.write_bytes(b"two")
+        server = route_launch(window.data_dir, [], True)
+        self.addCleanup(server.close)
+        server.attach([window])
+        dialog = QDialog(window)
+        dialog.open()
+        client = QLocalSocket()
+        client.connectToServer(server.serverName())
+        self.assertTrue(client.waitForConnected(2000))
+        message = json.dumps([str(second)], ensure_ascii=False).encode()
+        client.write(message)
+        client.flush()
+        QTest.qWait(30)
+        self.assertFalse(server.pending)
+        client.write(b"\n")
+        client.flush()
+        for _ in range(200):
+            if server.pending:
+                break
+            QTest.qWait(10)
+        self.assertTrue(server.pending)
+        self.assertIs(window.tabs.current, original)
+        dialog.accept()
+        self.assertFalse(window.close())  # Don't lose an accepted, queued open.
+        for _ in range(300):
+            if window.doc.path == second:
+                break
+            QTest.qWait(10)
+        self.assertEqual(window.doc.path, second)
+        self.assertIn(original, window.tabs.ordered())
+        self.assertEqual(window.editor.markdown(), "two")
+
+    def test_restart_ignores_orphaned_instance_marker(self):
+        marker = self.root / ("markleaf-" + "a" * 32 + ".instance")
+        subprocess.run([sys.executable, "-c",
+                        "import os, sys; from PySide6.QtCore import QLockFile; "
+                        "lock = QLockFile(sys.argv[1]); assert lock.tryLock(0); os._exit(0)",
+                        str(marker)], check=True, timeout=15)
+        server = route_launch(self.root, [], True)
+        self.assertTrue(server.isListening())
+        server.close()
+        self.assertEqual(list(self.root.glob("*.instance")), [])
+        self.assertFalse((self.root / "startup.lock").exists())
 
     def test_second_window_detects_first_window_save(self):
         path = self.root / "共享.md"

@@ -7,7 +7,10 @@ from unicodedata import combining, east_asian_width
 
 from markdown_it import MarkdownIt
 
-_PARSER = MarkdownIt("commonmark", {"html": False}).enable("table")
+from html_markup import install as install_html
+
+_PARSER = MarkdownIt("commonmark", {"html": True}).enable("table")
+install_html(_PARSER)
 _PIPE = re.compile(r"(?<!\\)\|")
 _DIVIDER = re.compile(r"^ {0,3}(?:\|[ \t]*)?:?-+:?[ \t]*(?:\||\r?$)", re.MULTILINE)
 _CODE_OR_BREAK = re.compile(

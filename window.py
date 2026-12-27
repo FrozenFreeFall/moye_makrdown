@@ -13,11 +13,14 @@ from PySide6.QtWidgets import (
 
 from about_dialog import AboutDialog
 from branding import ABOUT_TITLE
+from code_theme_dialog import CodeThemeDialog
+from code_themes import resolve_theme
 from edit_shortcuts import EditShortcuts
 from editor import Editor
 from findbar import FindBar
 from icons import icon
 from render import Reader, parser
+from rich_md import heading_title
 from ui import Sidebar, column, recolor, row, stylesheet, tool
 
 
@@ -26,6 +29,8 @@ class Window(QMainWindow):
         super().__init__()
         self.settings = settings
         self.dark = settings.value("dark", False, type=bool)
+        saved_theme = settings.value("codeTheme", "default", type=str)
+        self.code_theme_id = resolve_theme(saved_theme, self.dark).key
         self.size_px = max(12, min(32, settings.value("size", 17, type=int)))
         self.mode = 0
         self.focus_mode = False
@@ -215,6 +220,7 @@ class Window(QMainWindow):
         command("切换阅读模式", "Ctrl+Shift+R", lambda: self.set_mode(0 if self.mode == 2 else 2))
         command("专注模式", "F8", self.toggle_focus)
         command("切换明暗主题", "Ctrl+Shift+D", self.toggle_theme)
+        command("代码主题…", None, self.choose_code_theme)
         menu.addSeparator()
         command("放大", "Ctrl+=", partial(self.zoom, 1)).setShortcuts(["Ctrl+=", "Ctrl++"])
         command("缩小", "Ctrl+-", partial(self.zoom, -1))
@@ -273,8 +279,8 @@ class Window(QMainWindow):
         toc_rows = set()
         tokens = self.markdown_parser.parse(text)
         for i, token in enumerate(tokens):
-            if token.type == "heading_open":
-                label = "".join(t.content for t in tokens[i+1].children).strip()
+            if token.type == "heading_open" or "heading" in token.meta:
+                label = heading_title(tokens, i)
                 headings.append((token.map[0], int(token.tag[1]), label or "未命名标题"))
             elif token.type == "moye_toc" and token.level == 0:
                 toc_rows.add(token.map[0])
@@ -347,6 +353,27 @@ class Window(QMainWindow):
         self.dark = not self.dark
         self.update_theme()
 
+    @property
+    def code_theme(self):
+        return resolve_theme(self.code_theme_id, self.dark)
+
+    def choose_code_theme(self):
+        dialog = CodeThemeDialog(self.code_theme_id, self.dark, self)
+        dialog.applied.connect(self.set_code_theme)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def set_code_theme(self, theme_id):
+        key = resolve_theme(theme_id, self.dark).key
+        self.settings.setValue("codeTheme", key)
+        self.settings.sync()
+        # Explorer can open several documents in separate windows in this app.
+        for window in QApplication.topLevelWidgets():
+            if (isinstance(window, Window) and window.settings.fileName() == self.settings.fileName()
+                    and window.code_theme_id != key):
+                window.code_theme_id = key
+                window.refresh_page()
+
     def update_theme(self):
         self.setStyleSheet(stylesheet(self.dark))
         self.sidebar.setProperty("dark", self.dark)
@@ -366,13 +393,14 @@ class Window(QMainWindow):
 
     def refresh_page(self):
         self.scale.setText(f"{round(self.size_px/17*100)}%")
-        self.editor.apply_style(self.size_px, self.dark, self.mode == 1)
+        self.editor.apply_style(self.size_px, self.dark, self.mode == 1, code_theme=self.code_theme)
         if hasattr(self, "tabs"):
-            self.tabs.queue_preview()
+            self.tabs.refresh_styles()
         if self.mode == 2:
             scroll = self.reader.verticalScrollBar()
             ratio = scroll.value() / max(1, scroll.maximum())
-            self.reader.display(self.editor.markdown(), self.base(), self.dark, self.size_px)
+            self.reader.display(self.editor.markdown(), self.base(), self.dark, self.size_px,
+                                code_theme=self.code_theme, html_context=self.editor.html_context)
             scroll.setValue(round(ratio * scroll.maximum()))
 
     def set_mode(self, mode):

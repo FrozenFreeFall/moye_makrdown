@@ -3,8 +3,6 @@ from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QWidget, QFrame
 
-from highlight import in_fence
-
 
 class Margin(QWidget):
     def __init__(self, owner):
@@ -38,46 +36,39 @@ class Margin(QWidget):
     def paintEvent(self, event):
         self.actions.clear()
         editor = self.ed
-        doc = editor.document()
         current = editor.textCursor().blockNumber()
-        block = editor.cursorForPosition(QPoint(0, 0)).block()
         headings = {n: i for i, (n, _, _) in enumerate(self.owner.w.headings)}
-        offset = editor.verticalScrollBar().value()
-        geometry = doc.documentLayout().blockBoundingRect
-        number = 0
+        theme = editor.highlighter.code_theme
+        numbers = self.owner.numbers.isChecked()
         with QPainter(self) as p:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
             font = p.font()
             font.setPixelSize(12)
             p.setFont(font)
-            while block.isValid():
-                if block.isVisible():
-                    rect = geometry(block).translated(0, -offset)
-                    if rect.top() >= self.height():
-                        break
-                    row = block.blockNumber()
-                    y = int(rect.top()) + min(20, max(10, int(rect.height()/2)))
-                    marker, op = "", None
-                    if row in headings and block.next().isValid():
-                        marker = "⌄" if block.next().isVisible() else "›"
-                        op = "fold"
-                    elif in_fence(block) and block.previous().userState() > 0 and block.userState() > 0:
-                        if number == 0:
-                            previous = block.previous()
-                            while previous.isValid() and previous.previous().userState() > 0:
-                                number += 1
-                                previous = previous.previous()
-                        number += 1
-                        marker = str(number) if self.owner.numbers.isChecked() else ""
-                    else:
-                        number = 0
-                        if row in (self.hover, current) and block.text().strip() and not in_fence(block):
-                            marker, op = "⠿", "move"
-                    if marker:
-                        p.setPen(QColor(editor.highlighter.accent if self.hover == row else editor.highlighter.muted))
-                        p.drawText(0, y-10, self.width()-3, 20, Qt.AlignCenter, marker)
-                        if op:
-                            self.actions.append((y, row, op))
-                block = block.next()
+            for block, rect, band in editor.visible_blocks(self.width()):
+                row = block.blockNumber()
+                y = int(rect.top()) + min(20, max(10, int(rect.height()/2)))
+                if band:
+                    if not numbers:
+                        band.setLeft(max(0, self.width() - 6))
+                    p.fillRect(band, QColor(theme.background))
+                    if numbers:
+                        p.fillRect(self.width() - 6, band.top(), 1, band.height(), QColor(theme.border))
+                    if not numbers or block.userState() <= 0:
+                        continue
+                    if number := editor.highlighter.code_number(row):
+                        p.setPen(QColor(theme.accent if row in (self.hover, current) else theme.muted))
+                        p.drawText(0, y-10, self.width()-7, 20, Qt.AlignCenter, str(number))
+                    continue
+                if row in headings and block.next().isValid():
+                    marker, op = ("⌄" if block.next().isVisible() else "›"), "fold"
+                elif row in (self.hover, current) and block.text().strip():
+                    marker, op = "⠿", "move"
+                else:
+                    continue
+                p.setPen(QColor(editor.highlighter.accent if self.hover == row else editor.highlighter.muted))
+                p.drawText(0, y-10, self.width()-3, 20, Qt.AlignCenter, marker)
+                self.actions.append((y, row, op))
 
     def hit(self, event):
         return next(((row, op) for y, row, op in self.actions if abs(event.position().y()-y) <= 10), None)

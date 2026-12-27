@@ -2,9 +2,18 @@
 from functools import lru_cache
 
 from pygments.lexers import get_lexer_by_name
-from pygments.token import Comment, Keyword, Name, Number, String
+from pygments.token import Comment, Keyword, Name, Number, Operator, String
 from pygments.util import ClassNotFound
 
+
+CODE_LANGUAGES = (
+    ("Java", "java"), ("Kotlin", "kotlin"), ("XML", "xml"), ("纯文本", ""),
+    ("Python", "python"), ("JavaScript", "javascript"), ("TypeScript", "typescript"),
+    ("JSON", "json"), ("HTML", "html"), ("CSS", "css"), ("SQL", "sql"),
+    ("C", "c"), ("C++", "cpp"), ("C#", "csharp"), ("Go", "go"),
+    ("Shell", "bash"), ("YAML", "yaml"),
+)
+_LABELS = {name: label for label, name in CODE_LANGUAGES}
 
 ALIASES = {
     "kt": "kotlin", "kts": "kotlin", "gradle.kts": "kotlin", "kotlin-script": "kotlin",
@@ -27,6 +36,8 @@ COLORS = {
     Name.Function: ("#215f99", "#88c7fa"),
     Name.Builtin: ("#215f99", "#88c7fa"),
     Name.Variable: ("#814369", "#efacd0"),
+    Name: ("#303a3c", "#dce3e4"),
+    Operator: ("#303a3c", "#dce3e4"),
     String.Interpol: ("#a14a20", "#ffba8e"),
     String: ("#16704d", "#91d9b2"),
     Number: ("#a14a20", "#ffba8e"),
@@ -44,6 +55,11 @@ def language_name(info: str) -> str:
     return ALIASES.get(name, name)
 
 
+def language_label(info: str) -> str:
+    language = language_name(info)
+    return _LABELS.get(language, language)
+
+
 @lru_cache(maxsize=64)
 def _lexer(language):
     try:
@@ -53,12 +69,12 @@ def _lexer(language):
 
 
 @lru_cache(maxsize=256)
-def _colors(token):
-    return next((pair for kind, pair in COLORS.items() if token in kind), None)
+def _kind(token):
+    return next((kind for kind in COLORS if token in kind), None)
 
 
-def code_spans(code: str, info: str):
-    """Return (start, end, colour pair) in Python offsets for one whole fence.
+def code_tokens(code: str, info: str):
+    """Return (start, end, token kind) in Python offsets for one whole fence.
 
     Tokenize across line breaks so comments, raw strings and attributes can
     continue onto later lines. Always display slices of the original source.
@@ -75,17 +91,22 @@ def code_spans(code: str, info: str):
         # Give them the terminator without adding it to the rendered document.
         source = code if code.endswith("\n") else code + "\n"
         for start, token, value in lexer.get_tokens_unprocessed(source):
-            pair = _colors(token)
-            if not pair or not value or start >= len(code):
+            kind = _kind(token)
+            if kind is None or not value or start >= len(code):
                 continue
             end = min(start + len(value), len(code))
             if spans and start < spans[-1][1]:
                 continue
-            if spans and spans[-1][1] == start and spans[-1][2] == pair:
-                spans[-1] = (spans[-1][0], end, pair)
+            if spans and spans[-1][1] == start and spans[-1][2] == kind:
+                spans[-1] = (spans[-1][0], end, kind)
             else:
-                spans.append((start, end, pair))
+                spans.append((start, end, kind))
     except (RecursionError, ValueError, IndexError, ImportError):
         # A malformed or unfinished snippet must still be editable verbatim.
         return []
     return spans
+
+
+def code_spans(code: str, info: str):
+    """Return the original light/dark colour pairs for the Markleaf palette."""
+    return [(start, end, COLORS[kind]) for start, end, kind in code_tokens(code, info)]

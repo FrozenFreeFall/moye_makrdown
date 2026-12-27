@@ -20,7 +20,8 @@ from PySide6.QtSvg import QSvgRenderer
 
 
 _ALERTS = {"NOTE": "说明", "TIP": "提示", "IMPORTANT": "重要", "WARNING": "警告", "CAUTION": "注意"}
-_MARK = re.compile(r"(?<![=])==([^=\n](?:[^\n]*?[^=\n])?)==(?![=])")
+MARK = re.compile(r"(?<!=)==(?P<marked>[^=\n](?:(?!==)[^\n])*)(?<![=\\])==(?!=)")
+MARK_PAPER, MARK_INK = "#ffe793", "#463811"
 TOC_LINE = re.compile(r" {0,3}(?:\[toc\]|\[\[toc\]\])[ \t]*", re.I)
 
 
@@ -73,24 +74,45 @@ def _enhance(state):
                 children.append(child)
                 continue
             last = 0
-            for m in _MARK.finditer(child.content):
+            for m in MARK.finditer(child.content):
                 children.extend((Token("text", "", 0, content=child.content[last:m.start()]),
                                  Token("mark_open", "span", 1, attrs={"class": "highlight"}),
-                                 Token("text", "", 0, content=m[1]),
+                                 Token("text", "", 0, content=m["marked"]),
                                  Token("mark_close", "span", -1)))
                 last = m.end()
             children.append(Token("text", "", 0, content=child.content[last:]))
         token.children = children
 
 
+def heading_title(tokens, i):
+    """Share visible heading text between the sidebar, local index and the TOC."""
+    from html_markup import label
+    token = tokens[i]
+    if token.type == "html_block":
+        return token.meta.get("heading", "")
+    inline = tokens[i + 1]
+    parts = []
+    for child in inline.children or ():
+        if child.type == "html_inline":
+            node = child.meta["element"]
+            if node.tag != "comment":
+                parts.append(node.attrs.get("alt", "") if node.tag == "img" else label(node.inner))
+        elif child.nesting == 0:
+            parts.append(child.content)
+    return "".join(parts).strip()
+
+
 def index_headings(tokens, env):
     anchors, headings = {}, []
     for i, token in enumerate(tokens):
-        if token.type != "heading_open":
+        if token.type != "heading_open" and "heading" not in token.meta:
             continue
-        inline = tokens[i + 1]
-        title = "".join(t.content for t in inline.children if t.nesting == 0) or inline.content
+        title = heading_title(tokens, i)
         stem = re.sub(r"[^\w -]", "", title).lower().replace(" ", "-") or "section"
+        if token.type == "html_block":
+            requested = token.meta["element"].attrs.get("id", "")
+            if re.fullmatch(r"[\w.:-]{1,128}", requested):
+                stem = requested
         key = stem
         suffix = anchors.get(stem, 1)
         while key in anchors:

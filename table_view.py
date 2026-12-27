@@ -1,17 +1,19 @@
 """In-place table surface. Only the active cell owns a text input widget."""
 from bisect import bisect_right
 from functools import lru_cache
+import re
 from math import ceil
 
 from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import (
     QAbstractTextDocumentLayout, QColor, QFont, QFontMetrics, QKeySequence,
     QPainter, QPalette, QPen, QSyntaxHighlighter,
-    QTextCharFormat, QTextCursor, QTextDocument, QTextOption,
+    QTextCursor, QTextDocument, QTextOption,
 )
 from PySide6.QtWidgets import QScrollBar, QTextEdit, QWidget
 
-from highlight import INLINE, MONO, units
+from highlight import inline_runs, units
+from render import _page, set_qt_page
 from table_tools import TableTools
 
 K = Qt.Key
@@ -45,31 +47,6 @@ COMMANDS = (
 )
 
 
-def inline_parts(line, hl):
-    """Produce styled runs without interpreting HTML or fetching resources."""
-    for m in INLINE.finditer(line):
-        fmt = QTextCharFormat()
-        if m["code"]:
-            group = "literal"
-            fmt.setFontFamilies(MONO)
-            fmt.setForeground(QColor(hl.literal))
-            fmt.setBackground(QColor(hl.paper))
-        elif m["link"]:
-            group = "label"
-            fmt.setFontUnderline(True)
-            fmt.setForeground(QColor(hl.accent))
-        elif m["bold"]:
-            group = "strong"
-            fmt.setFontWeight(QFont.Weight.Bold)
-        elif m["del"]:
-            group = "deleted"
-            fmt.setFontStrikeOut(True)
-        else:
-            group = "italic"
-            fmt.setFontItalic(True)
-        yield m.start(), *m.span(group), m.end(), fmt
-
-
 class CellHighlighter(QSyntaxHighlighter):
     """Show inline delimiters softly only in the cell being edited."""
     def __init__(self, cell):
@@ -77,11 +54,11 @@ class CellHighlighter(QSyntaxHighlighter):
         super().__init__(cell.document())
 
     def highlightBlock(self, text):
-        for start, left, right, end, fmt in inline_parts(text, self.hl):
-            a, b, c, d = (units(text[:i]) for i in (start, left, right, end))
-            self.setFormat(a, b-a, QColor(self.hl.muted))
-            self.setFormat(b, c-b, fmt)
-            self.setFormat(c, d-c, QColor(self.hl.muted))
+        offset = 0
+        for left, right, fmt in inline_runs(text, self.hl):
+            length = units(text[left:right])
+            self.setFormat(offset, length, QColor(self.hl.muted) if fmt is None else fmt)
+            offset += length
 
 
 def text_options(doc, font, align):
@@ -219,16 +196,23 @@ class TableGrid(QWidget):
     def _cell_document(self, value, header, align, width):
         doc = QTextDocument()
         text_options(doc, self.fonts[header], align)
+        if re.search(r"<[a-zA-Z!]|&(?:[a-zA-Z]+|#\w+);", value):
+            # Cells have a dedicated raw editor. Use the safe reader only for display.
+            page, _ = _page(value, self.hl.base, "", qt_width=max(1, width),
+                            size=max(12, self.hl.size - 1), dark=self.hl.dark,
+                            html_context=self.hl.html.context, interactive=False,
+                            css="p{margin:0;line-height:115%;text-align:" + align +
+                                (";font-weight:bold" if header else "") + "}")
+            set_qt_page(doc, page)
+            doc.setTextWidth(width)
+            return doc
         cursor = QTextCursor(doc)
         for i, line in enumerate(value.split("\n")):
             if i:
                 cursor.insertBlock()
-            tail = 0
-            for start, left, right, end, fmt in inline_parts(line, self.hl):
-                cursor.insertText(line[tail:start], QTextCharFormat())
-                cursor.insertText(line[left:right], fmt)
-                tail = end
-            cursor.insertText(line[tail:], QTextCharFormat())
+            for left, right, fmt in inline_runs(line, self.hl):
+                if fmt is not None:
+                    cursor.insertText(line[left:right], fmt)
         doc.setTextWidth(width)
         return doc
 
@@ -242,7 +226,7 @@ class TableGrid(QWidget):
         try:
             self.model, self.raw = model, raw
             self.row, self.col = min(self.row, model.rows-1), min(self.col, model.cols-1)
-            style = (self.hl.size, self.hl.dark)
+            style = (self.hl.size, self.hl.dark, self.hl.base)
             if style != self._style:
                 self._style = style
                 self._document.cache_clear()

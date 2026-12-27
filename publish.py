@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 
 from branding import APP_NAME
 from publish_files import export_docx, export_epub, export_png
-from render import _page, export_html, export_pdf, validate_css
+from render import _page, export_html, export_pdf, set_qt_page, validate_css
 
 
 THEMES = {
@@ -20,7 +20,7 @@ THEMES = {
           "h2,p.h2 { border-bottom:2px solid #b5d9d2; padding-bottom:6px; }\n"
           "blockquote,td.quote { background-color:#eff8f6; border-left:4px solid #2c917e; }",
     "技术蓝": "h1,h2,h3,p.h1,p.h2,p.h3,a { color:#205299; }\n"
-            "code,pre,td.code { background-color:#f0f4fa; }\n"
+            "code { background-color:#f0f4fa; }\n"
             "th { background-color:#e5edf9; }\n"
             "blockquote,td.quote { background-color:#eef5ff; border-left:4px solid #446ab3; }",
     "书卷": 'body { color:#3b342e; font-family:"SimSun",serif; }\n'
@@ -36,8 +36,8 @@ EXPORTERS = {"docx": ("Word 文档", export_docx), "epub": ("EPUB 电子书", ex
              "html": ("独立 HTML", export_html)}
 
 
-def rich_mime(text, base, css):
-    html, _ = _page(text, base, "", css=css)
+def rich_mime(text, base, css, *, code_theme=None, html_context=None):
+    html, _ = _page(text, base, "", css=css, code_theme=code_theme, html_context=html_context)
     mime = QMimeData()
     mime.setHtml(html)
     mime.setText(text)
@@ -102,8 +102,9 @@ class Styles(QDialog):
         try:
             w = self.owner.win
             page, _ = _page(w.editor.markdown(), w.base(), "", qt_width=max(240, self.width() - 420),
-                            css=css)
-            self.preview.setHtml(page)
+                            css=css, code_theme=w.code_theme, html_context=w.editor.html_context,
+                            interactive=False)
+            set_qt_page(self.preview, page)
             self.notice.setText("用于本菜单的富文本、PDF、HTML、长图和电子书。"
                                 "Word 使用可编辑的文档样式。预览仅支持部分 CSS。")
             self.save_button.setEnabled(True)
@@ -167,7 +168,8 @@ class Publishing:
         w = self.win
         text = w.editor.textCursor().selection().toPlainText() if (
             w.mode != 2 and w.editor.textCursor().hasSelection()) else w.editor.markdown()
-        QApplication.clipboard().setMimeData(rich_mime(text, w.base(), self.css))
+        QApplication.clipboard().setMimeData(rich_mime(
+            text, w.base(), self.css, code_theme=w.code_theme, html_context=w.editor.html_context))
         w.workspace.status("已复制富文本")
 
     def output(self, kind):
@@ -182,7 +184,9 @@ class Publishing:
             target = Path(path).resolve()
             if target.suffix.lower() != "." + kind or target == w.doc.path or w.tabs.find(target):
                 raise ValueError(f"请选择新的 .{kind} 文件名。")
-            export(target, w.editor.markdown(), w.base(), title, css=self.css)
+            options = {} if kind == "docx" else {"code_theme": w.code_theme}
+            export(target, w.editor.markdown(), w.base(), title, css=self.css,
+                   html_context=w.editor.html_context, **options)
             QMessageBox.information(w, "导出完成", f"文稿已保存到\n{target}")
         except Exception as err:
             QMessageBox.warning(w, "导出失败", str(err) or name)
@@ -197,16 +201,26 @@ def verify_bundle():
     import sys
     from tempfile import TemporaryDirectory
     from zipfile import ZipFile
+    from pygments.token import Keyword
+    from code_themes import THEMES as code_themes
 
     source = "# 文稿\n\n[TOC]\n\n$$\\frac{a}{b}$$\n"
+    source += "\n~~~kt\nfun hello() = 42\n~~~\n"
+    source += '\n<details open><summary>混排</summary><mark>预览</mark></details>\n'
+    theme = code_themes["darcula"]
     diagrams = sys.version_info >= (3, 12)
     if diagrams:
         source += "\n~~~mermaid\nflowchart LR\nA[开始] --> B[结束]\n~~~\n"
     with TemporaryDirectory() as directory:
         folder = Path(directory)
         for kind, (_, export) in EXPORTERS.items():
-            export(folder / ("check." + kind), source, folder, "验证")
+            options = {} if kind == "docx" else {"code_theme": theme}
+            export(folder / ("check." + kind), source, folder, "验证", **options)
         html = (folder / "check.html").read_text(encoding="utf8")
+        if '<mark>预览</mark>' not in html or '<details open="open">' not in html:
+            raise RuntimeError("HTML 混排未能加载。")
+        if f'color:{theme.colors[Keyword]}">fun</span>' not in html or theme.background not in html:
+            raise RuntimeError("代码主题或 Kotlin 高亮未能加载。")
         expected = 1 + int(diagrams)
         if html.count("data:image/png;base64,") != expected:
             raise RuntimeError("未加载数学公式字体或 Mermaid 渲染器。")

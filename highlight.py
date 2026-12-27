@@ -1,15 +1,19 @@
 """Presentation-only Markdown formatting. The QTextDocument always contains source."""
 import re
+from bisect import bisect_right
+from contextlib import contextmanager
 from functools import lru_cache
 from math import ceil
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextBlockUserData, QTextCharFormat
 
-from code_syntax import MAX_CODE_CHARS, code_spans, language_name
+from code_syntax import MAX_CODE_CHARS, code_tokens, language_name
+from code_themes import resolve_theme
+from html_preview import HtmlPreviews, find_html
 from math_preview import find_formulas
 from render import IMAGE_WIDTH, image_width, local_image
-from rich_md import TOC_LINE
+from rich_md import MARK, MARK_INK, MARK_PAPER, TOC_LINE
 
 HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+|$)")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
@@ -25,6 +29,14 @@ INLINE = re.compile(
     r"(?P<bold>\*\*|__)(?P<strong>\S(?:.*?\S)?)(?P=bold)|"
     r"(?P<del>~~)(?P<deleted>\S(?:.*?\S)?)(?P=del)|"
     r"(?P<em>\*|(?<!\w)_)(?P<italic>[^\s*_](?:[^*_]*?[^\s*_])?)(?P=em))"
+)
+# Work inside plain text runs so these markers cannot consume code or link targets.
+# Escaped characters and footnote references are literal. As in the reader, a
+# space inside a script needs a backslash.
+_DECORATION = re.compile(
+    r"\\.|\[\^[^\]\s]+\]|" + MARK.pattern + r"|"
+    r"~{2,}|~(?P<sub>(?:\\.|[^~\\\s])+)~|"
+    r"\^(?P<sup>(?:\\.|[^^\\\s])+)\^"
 )
 MONO = ["Cascadia Mono", "Consolas", "Microsoft YaHei UI"]
 PICTURE = re.compile(
@@ -95,16 +107,16 @@ class _CodeStyle(QTextBlockUserData):
 def _code_rows(code, language):
     """Split whole-fence tokens into Python offsets local to each text block."""
     rows = {}
-    spans = iter(code_spans(code, language))
+    spans = iter(code_tokens(code, language))
     span = next(spans, None)
     offset = 0
     for row, line in enumerate(code.split("\n")):
         limit = offset + len(line)
         while span and span[0] < limit:
-            start, end, colors = span
+            start, end, kind = span
             left, right = max(start, offset), min(end, limit)
             if left < right:
-                rows.setdefault(row, []).append((left - offset, right - offset, colors))
+                rows.setdefault(row, []).append((left - offset, right - offset, kind))
             if end > limit:
                 break
             span = next(spans, None)
@@ -125,6 +137,88 @@ def font_format(px, color, bold=False, mono=False):
     return fmt
 
 
+def _decorated(line, start, end, plain):
+    if start >= end:
+        return
+    if line is None:
+        yield start, end, plain
+        return
+    for match in _DECORATION.finditer(line, start, end):
+        if not match.lastgroup:
+            continue
+        left, right = match.span(match.lastgroup)
+        fmt = QTextCharFormat(plain)
+        if match.lastgroup == "marked":
+            fmt.setBackground(QColor(MARK_PAPER))
+            fmt.setForeground(QColor(MARK_INK))
+        else:
+            align = QTextCharFormat.VerticalAlignment
+            fmt.setVerticalAlignment(align.AlignSubScript if match.lastgroup == "sub"
+                                     else align.AlignSuperScript)
+        if start < match.start():
+            yield start, match.start(), plain
+        yield match.start(), left, None
+        yield left, right, fmt
+        yield right, match.end(), None
+        start = match.end()
+    if start < end:
+        yield start, end, plain
+
+
+def inline_runs(line, hl, start=0, plain=None, size=None, equations=()):
+    """Yield source ranges for prose and table cells. None denotes a delimiter."""
+    if plain is None:
+        plain = QTextCharFormat()
+    # Prevent a caret in e.g. $x^2$ from pairing with a later superscript.
+    # Keep offsets intact, including when the equation is inside bold text.
+    # Source mode keeps literal characters on the normal baseline.
+    text = None
+    if not hl.source and ("==" in line or "~" in line or "^" in line):
+        text = line
+    if text and equations:
+        chars = list(line)
+        for eq in equations:
+            if eq.end <= len(line):
+                chars[eq.start:eq.end] = "\n" * (eq.end - eq.start)
+        text = "".join(chars)
+    for m in INLINE.finditer(line, start):
+        yield from _decorated(text, start, m.start(), plain)
+        start = m.end()
+        fmt = QTextCharFormat(plain)
+        if m["link"]:
+            if not m["label"]:
+                yield m.start(), m.end(), font_format(size or hl.size, hl.muted, mono=hl.source)
+                continue
+            content = "label"
+            fmt.setForeground(QColor(hl.accent))
+            fmt.setFontUnderline(True)
+        elif m["code"]:
+            content = "literal"
+            if size:
+                fmt = font_format(max(11, size - 1), hl.literal, mono=True)
+            else:
+                fmt.setFontFamilies(MONO)
+                fmt.setForeground(QColor(hl.literal))
+            fmt.setBackground(QColor(hl.paper))
+        elif m["bold"]:
+            content = "strong"
+            fmt.setFontWeight(QFont.Weight.Bold)
+        elif m["del"]:
+            content = "deleted"
+            fmt.setFontStrikeOut(True)
+        else:
+            content = "italic"
+            fmt.setFontItalic(True)
+        left, right = m.span(content)
+        yield m.start(), left, None
+        if m["code"]:
+            yield left, right, fmt
+        else:
+            yield from _decorated(text, left, right, fmt)
+        yield right, m.end(), None
+    yield from _decorated(text, start, len(line), plain)
+
+
 class MarkdownHighlighter(QSyntaxHighlighter):
     def __init__(self, document):
         self.active = -1
@@ -133,35 +227,59 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         self.thumbnail = lru_cache(maxsize=20)(
             lambda src: local_image(src, self.base, QSize(1024, 900)))
         self._fences = {}
+        self._openings = []
         self.formulas = {}
         self.tocs = {}
         self.table_pixels = {}
         self.configure(17, False)
         super().__init__(document)
+        self.html = HtmlPreviews(self)
         document.contentsChange.connect(self._refresh_markup)
+
+    @contextmanager
+    def batch_layout(self):
+        """Reflow the document once after a bulk style update, not once per row."""
+        doc = self.document()
+        enabled = doc.isLayoutEnabled()
+        if enabled:
+            doc.setLayoutEnabled(False)
+        try:
+            yield
+        finally:
+            if enabled:
+                doc.setLayoutEnabled(True)
+
+    def rehighlight(self):
+        with self.batch_layout():
+            super().rehighlight()
 
     def _refresh_markup(self, _position, removed, added):
         if not (removed or added):
             return
         text = self.document().toRawText().replace("\u2029", "\n")
         old, self.formulas = self.formulas, find_formulas(text)
-        if not self.source:
+        old_html, self.html.rows = self.html.rows, find_html(text)
+        if not self.source or old_html or self.html.rows:
             # Editing either delimiter can change the presentation of untouched rows.
-            for row in old.keys() | self.formulas.keys():
-                if old.get(row) != self.formulas.get(row):
+            for row in old.keys() | self.formulas.keys() | old_html.keys() | self.html.rows.keys():
+                if old.get(row) != self.formulas.get(row) or old_html.get(row) != self.html.rows.get(row):
                     block = self.document().findBlockByNumber(row)
                     if block.isValid():
                         self.rehighlightBlock(block)
         fences = {}
+        self._openings = []
         if "```" in text or "~~~" in text:
             lines = text.split("\n")
             state = 0
             for n, line in enumerate(lines):
+                if n in self.html.rows:
+                    continue
                 match = FENCE.match(line)
                 if not match:
                     continue
                 previous, state = state, next_state(line, state)
                 if not previous and state:
+                    self._openings.append(n)
                     start = n + 1
                     language = language_name(match[2])
                 elif previous and not state:
@@ -169,6 +287,11 @@ class MarkdownHighlighter(QSyntaxHighlighter):
             if state:
                 self._format_fence(fences, lines, start, len(lines), language)
         self._fences = fences
+
+    def code_number(self, row):
+        """Look up a code row without walking back to its opening on every repaint."""
+        i = bisect_right(self._openings, row)
+        return row - self._openings[i - 1] if i else 0
 
     def _format_fence(self, fences, lines, start, end, language):
         code = "\n".join(lines[start:end])
@@ -200,9 +323,16 @@ class MarkdownHighlighter(QSyntaxHighlighter):
             return self.tocs[row]
         return None
 
-    def configure(self, size, dark):
+    def configure(self, size, dark, code_theme=None):
         self.size = size
         self.dark = dark
+        theme = self.code_theme = code_theme or resolve_theme("default", dark)
+        # The document stores token kinds. A palette change only replaces formats.
+        self.code_text = font_format(size - 1, theme.foreground, mono=True)
+        self.code_label = font_format(size - 2, theme.accent, True, True)
+        self.code_marker = font_format(size, theme.muted, mono=True)
+        self.code_formats = {kind: font_format(size - 1, color, mono=True)
+                             for kind, color in theme.colors.items()}
         self.ink = "#dce3e4" if dark else "#303a3c"
         self.heading = "#eff6f4" if dark else "#1a292b"
         self.accent = "#75cfba" if dark else "#16786c"
@@ -223,6 +353,8 @@ class MarkdownHighlighter(QSyntaxHighlighter):
             for n in (old, number):
                 for formula in self.formulas.get(n, ()):
                     rows.update(range(formula.first, formula.last + 1))
+                if fragment := self.html.rows.get(n):
+                    rows.update(range(fragment.first, fragment.last + 1))
             for n in rows:
                 if n >= 0:
                     block = self.document().findBlockByNumber(n)
@@ -241,16 +373,21 @@ class MarkdownHighlighter(QSyntaxHighlighter):
 
     def highlightBlock(self, line):
         previous = self.previousBlockState()
-        state = next_state(line, previous)
+        row = self.currentBlock().blockNumber()
+        state = 0 if row in self.html.rows else next_state(line, previous)
         self.setCurrentBlockState(state)
         if not line:
             return
         # The grid paints the cells. The underlying text still participates
         # in native undo, save, search, and source-mode editing.
-        row = self.currentBlock().blockNumber()
         if not self.source and (px := self.table_pixels.get(row)):
             self.setFormat(0, units(line[0]), self._spacer(px))
             self.setFormat(units(line[0]), units(line[1:]), self.hidden)
+            return
+        if fragment := self.html.visible(row):
+            pixels = self.html.spacer_pixels(fragment, self.currentBlock())
+            self.setFormat(0, units(line), self.hidden)
+            self.setFormat(0, units(line[0]), self._spacer(pixels))
             return
         size = self.size
         active = self.source or row == self.active
@@ -270,16 +407,22 @@ class MarkdownHighlighter(QSyntaxHighlighter):
             if end > start:
                 self.setFormat(start, end - start, fmt)
 
+        if row in self.html.rows:
+            # Editing must expose the entire tag, including Markdown-like
+            # punctuation in attributes, paths and literal code.
+            paint(0, len(line), plain)
+            return
+
         if previous > 0 or state > 0:
             if (state > 0) != (previous > 0):
-                paint(0, len(line), font_format(size - 2, self.accent, True, True))
-                paint(0, FENCE.match(line).end(1), delimiter)
+                paint(0, len(line), self.code_label)
+                paint(0, FENCE.match(line).end(1), self.code_marker if active else self.hidden)
             else:
-                paint(0, len(line), font_format(size - 1, self.ink, mono=True))
+                paint(0, len(line), self.code_text)
                 data = self.currentBlockUserData()
-                for left, right, colors in data.spans if data else ():
+                for left, right, kind in data.spans if data else ():
                     if right <= len(line):
-                        paint(left, right, font_format(size - 1, colors[self.dark], mono=True))
+                        paint(left, right, self.code_formats[kind])
             return
         if toc := self.toc(row, line):
             paint(0, len(line), self.hidden)
@@ -333,35 +476,11 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         elif line.startswith("|") and "|" in line[1:]:
             plain = font_format(size - 1, self.ink, mono=True)
 
-        paint(start, len(line), plain)
         if len(line) > 12000:
+            paint(start, len(line), plain)
             return
-        for m in INLINE.finditer(line, start):
-            fmt = QTextCharFormat(plain)
-            if m["link"]:
-                if not m["label"]:
-                    paint(m.start(), m.end(), marker)
-                    continue
-                content = "label"
-                fmt.setForeground(QColor(self.accent))
-                fmt.setFontUnderline(True)
-            elif m["code"]:
-                content = "literal"
-                fmt = font_format(max(11, size - 1), self.literal, mono=True)
-                fmt.setBackground(QColor(self.paper))
-            elif m["bold"]:
-                content = "strong"
-                fmt.setFontWeight(QFont.Weight.Bold)
-            elif m["del"]:
-                content = "deleted"
-                fmt.setFontStrikeOut(True)
-            else:
-                content = "italic"
-                fmt.setFontItalic(True)
-            left, right = m.span(content)
-            paint(m.start(), left, delimiter)
-            paint(left, right, fmt)
-            paint(right, m.end(), delimiter)
+        for left, right, fmt in inline_runs(line, self, start, plain, size, equations):
+            paint(left, right, delimiter if fmt is None else fmt)
 
         for formula in equations:
             a, b = formula.start, formula.end

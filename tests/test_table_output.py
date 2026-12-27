@@ -44,7 +44,7 @@ class TableOutputTests(unittest.TestCase):
         self.assertIn("<code>x|y</code>", html)
         self.assertIn("a|b", html)
 
-    def test_only_unescaped_breaks_in_cell_text_are_active(self):
+    def test_only_unescaped_breaks_are_active_and_handlers_are_stripped(self):
         html = self.html(r"""正文<br>保留
 
 | 标题<br>换行 | 内容 |
@@ -53,8 +53,9 @@ class TableOutputTests(unittest.TestCase):
 | &lt;br&gt; | <br onclick="x"> |
 | <script>x</script> | 路径\\<br>下一行 |
 """)
-        self.assertEqual(html.count("<br />"), 2)
-        self.assertIn("正文&lt;br&gt;保留", html)
+        self.assertEqual(html.count("<br />"), 4)
+        self.assertIn("正文<br />\n保留", html)
+        self.assertNotIn("onclick", html)
         self.assertIn("标题<br />\n换行", html)
         self.assertIn("<code>&lt;br /&gt;</code>", html)
         self.assertEqual(html.count("<td>&lt;br&gt;</td>"), 2)

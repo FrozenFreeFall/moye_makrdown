@@ -176,7 +176,7 @@ def inspect_page(path, root, text=None, *, reader=None):
         if not token.map:
             continue
         line = token.map[0]
-        if token.type == "heading_open":
+        if token.type == "heading_open" or "heading" in token.meta:
             level, anchor, title = next(headings)
             page.headings.append(Heading(line, level, title or "无标题", anchor))
         if token.type == "list_item_open":

@@ -7,9 +7,10 @@ from uuid import uuid4
 from PySide6.QtCore import QLockFile, QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QAction, QTextDocument, QTextCursor
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QInputDialog, QLabel, QMenu, QMessageBox, QTabBar, QTextEdit,
+    QApplication, QFrame, QInputDialog, QLabel, QMenu, QMessageBox, QTabBar,
 )
 
+from editor import SourceEdit
 from guide import GUIDE, GUIDE_NAME
 from highlight import MarkdownHighlighter
 from render import Reader
@@ -82,7 +83,7 @@ class Tabs:
         lay.addWidget(head)
         self.reader = Reader()
         self.reader.pageRequested.connect(win.workspace.follow_link)
-        self.other = QTextEdit()
+        self.other = SourceEdit()
         self.other.setAcceptRichText(False)
         self.blank = QTextDocument(win)
         self.other.setDocument(self.blank)
@@ -136,7 +137,6 @@ class Tabs:
           QTabBar::tab:hover {{color:{accent};}}
         """)
         self.panel.setStyleSheet(f"QTextEdit {{border:0; border-left:1px solid {line};}}")
-        self.queue_preview()
 
     def at(self, i):
         return self.items.get(self.bar.tabData(i)) if i >= 0 else None
@@ -470,6 +470,7 @@ class Tabs:
         t.highlighter.source = True
         t.highlighter.table_pixels.clear()
         t.highlighter.rehighlight()
+        self.other.highlighter = t.highlighter
         self.other.setDocument(t.buffer)
         c = self.other.textCursor()
         c.setPosition(min(t.cursor, t.buffer.characterCount()-1))
@@ -487,6 +488,7 @@ class Tabs:
             t, self.side = self.side, None
             t.cursor = t.anchor = self.other.textCursor().position()
             t.scroll = self.other.verticalScrollBar().value()
+            self.other.highlighter = None
             self.other.setDocument(self.blank)
         self.panel.hide()
         self.win._resize_paper()
@@ -509,6 +511,24 @@ class Tabs:
             except OSError:
                 self.title.setText("草稿写入失败，请手动保存")
 
+    def refresh_styles(self):
+        w = self.win
+        theme = w.code_theme
+        # Background buffers keep their own token cache and undo history.
+        with QSignalBlocker(self.other):
+            for tab in self.items.values():
+                hl = tab.highlighter
+                if tab is self.current or (hl.code_theme is theme and hl.dark == w.dark
+                                           and hl.size == w.size_px):
+                    continue
+                hl.configure(w.size_px, w.dark, code_theme=theme)
+                hl.rehighlight()
+        if self.side:
+            self.other.viewport().update()
+        else:
+            self.timer.stop()
+            self.render()
+
     def queue_preview(self, *_):
         if not self.panel.isHidden() and not self.side:
             self.timer.start()
@@ -516,7 +536,8 @@ class Tabs:
     def render(self):
         if not self.panel.isHidden() and not self.side:
             w = self.win
-            self.reader.display(w.editor.markdown(), w.base(), w.dark, w.size_px)
+            self.reader.display(w.editor.markdown(), w.base(), w.dark, w.size_px,
+                                code_theme=w.code_theme, html_context=w.editor.html_context)
             self.follow()
 
     def follow(self, *_):

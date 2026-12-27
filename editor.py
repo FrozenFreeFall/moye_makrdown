@@ -1,15 +1,16 @@
 """A single plain-text buffer with switchable inline and source views."""
+from html import escape
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import (
     QColor, QContextMenuEvent, QFont, QKeySequence, QPainter, QPainterPath, QPen,
     QTextBlockFormat, QTextCursor,
 )
-from PySide6.QtWidgets import QApplication, QInputDialog, QTextEdit
+from PySide6.QtWidgets import QApplication, QInputDialog, QTextEdit, QToolTip
 
-from code_syntax import language_name
+from code_syntax import CODE_LANGUAGES, language_name
 from highlight import FENCE, HEADING, MONO, PREFIX, RULE, MarkdownHighlighter, in_fence, units
 from highlight import picture_size, with_image_width
 from table_controller import TableController
@@ -21,16 +22,68 @@ KEY = Qt.Key
 CTRL = Qt.KeyboardModifier.ControlModifier
 SHIFT = Qt.KeyboardModifier.ShiftModifier
 IMAGE_TYPES = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}
-CODE_LANGUAGES = (
-    ("Java", "java"), ("Kotlin", "kotlin"), ("XML", "xml"), ("纯文本", ""),
-    ("Python", "python"), ("JavaScript", "javascript"), ("TypeScript", "typescript"),
-    ("JSON", "json"), ("HTML", "html"), ("CSS", "css"), ("SQL", "sql"),
-    ("C", "c"), ("C++", "cpp"), ("C#", "csharp"), ("Go", "go"),
-    ("Shell", "bash"), ("YAML", "yaml"),
-)
 
 
-class Editor(QTextEdit):
+class SourceEdit(QTextEdit):
+    """Paint fenced code in both the main buffer and the secondary source pane."""
+
+    highlighter = None
+
+    def paintEvent(self, event):
+        # Draw below Qt's selection, input method and text, including empty lines.
+        if self.highlighter:
+            with QPainter(self.viewport()) as painter:
+                self._paint_blocks(painter)
+        super().paintEvent(event)
+        # Use the final layout, since revealing Markdown can move the clicked text.
+        if self.highlighter and self.hasFocus() and not self.isReadOnly():
+            cursor = self.textCursor()
+            if not cursor.hasSelection() and not cursor.block().layout().preeditAreaText():
+                caret = self.cursorRect()
+                if (self.highlighter.toc(cursor.blockNumber(), cursor.block().text())
+                        or self.highlighter.html.visible(cursor.blockNumber())):
+                    caret.setHeight(self.fontMetrics().height())
+                if caret.right() >= self.viewport().width():
+                    caret.moveRight(self.viewport().width() - 1)
+                palette = self.highlighter.code_theme if in_fence(cursor.block()) else self.highlighter
+                with QPainter(self.viewport()) as painter:
+                    painter.fillRect(caret, QColor(palette.accent))
+
+    def visible_blocks(self, width):
+        """Use the same row bounds for the code background and line number margin."""
+        layout = self.document().documentLayout()
+        scroll = self.verticalScrollBar().value()
+        block = self.cursorForPosition(QPoint(0, 0)).block()
+        # The last few pixels of the previous row can be visible in the line gap.
+        previous = block.previous()
+        if previous.isValid() and previous.isVisible() and in_fence(previous):
+            block = previous
+        while block.isValid():
+            if block.isVisible():
+                rect = layout.blockBoundingRect(block).translated(0, -scroll)
+                band = None
+                if in_fence(block):
+                    fmt = block.blockFormat()
+                    gap = (round(fmt.lineHeight()) if fmt.lineHeightType() ==
+                           QTextBlockFormat.LineDistanceHeight.value else 0)
+                    band = QRect(0, round(rect.top()) - gap // 2, width,
+                                 round(rect.bottom()) - round(rect.top()) + gap)
+                if (band or rect).top() > self.viewport().height():
+                    break
+                if (band or rect).bottom() >= 0:
+                    yield block, rect, band
+            block = block.next()
+
+    def _paint_blocks(self, painter):
+        # Antialiased edges leave seams between adjacent rows at fractional DPI.
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        color = QColor(self.highlighter.code_theme.background)
+        for _, _, band in self.visible_blocks(self.viewport().width()):
+            if band:
+                painter.fillRect(band, color)
+
+
+class Editor(SourceEdit):
     fileDropped = Signal(object)
     imagePasted = Signal(object)
     zoomRequested = Signal(int)
@@ -50,6 +103,9 @@ class Editor(QTextEdit):
         self._boxes = []
         self._pictures = []
         self._equations = []
+        self._html_hits = []
+        self._html_resize = QTimer(self, singleShot=True, interval=0)
+        self._html_resize.timeout.connect(self._resize_html)
         self._toc_links = []
         self._picture_drag = None
         self.viewport().setMouseTracking(True)
@@ -68,9 +124,36 @@ class Editor(QTextEdit):
             hl = self.highlighter
             old, row = hl.active, self.textCursor().blockNumber()
             hl.set_active(row)
-            if old != row and (old in hl.tocs or row in hl.tocs):
+            if old != row and (old in hl.tocs or row in hl.tocs
+                               or old in hl.html.rows or row in hl.html.rows):
                 self.tables.position()
                 self.viewport().update()
+
+    @property
+    def html_context(self):
+        return self.highlighter.html.context
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Changing layout during QTextEdit's scrollbar calculation can cause
+        # re-entrant resize events. Coalesce them and use the final width.
+        if hasattr(self, "_html_resize"):
+            self._html_resize.start()
+
+    def _resize_html(self):
+        html = self.highlighter.html
+        width = max(32, self.viewport().width() - 2)
+        if width != html.width:
+            html.width = width
+            if html.rows and not self.highlighter.source:
+                html.refresh()
+                self._html_changed()
+
+    @Slot()
+    def _html_changed(self):
+        # A disclosure or a downloaded image can move the table widgets below it.
+        self.tables.position()
+        self.viewport().update()
 
     def set_tocs(self, rows, headings):
         """Use the exact source locations already parsed for the sidebar outline."""
@@ -92,12 +175,14 @@ class Editor(QTextEdit):
         self.tables.position()
         self.viewport().update()
 
-    def apply_style(self, size, dark, source):
+    def apply_style(self, size, dark, source, code_theme=None):
         if source and self.tables.current:
             self.tables.to_source()
         hl = self.highlighter
         self._toc_links.clear()
-        hl.configure(size, dark)
+        self._html_hits.clear()
+        hl.html.width = max(32, self.viewport().width() - 2)
+        hl.configure(size, dark, code_theme)
         hl.source = source
         font = QFont()
         font.setFamilies(MONO if source else [self.body_family, "Microsoft YaHei UI", "sans-serif"])
@@ -106,12 +191,16 @@ class Editor(QTextEdit):
         self.setTabStopDistance(size * 2.2)
         hl.rehighlight()
         self.tables.sync()
-        self.viewport().update()
+        self.update()
 
     def load(self, text, base=None):
         self._end_resize()
         self._pictures.clear()
         self._equations.clear()
+        self._html_hits.clear()
+        self.highlighter.html.reset()
+        self.html_context.changed.connect(self._html_changed, Qt.UniqueConnection)
+        self.highlighter.html.width = max(32, self.viewport().width() - 2)
         self._toc_links.clear()
         self.highlighter.tocs.clear()
         self.tables.reset()
@@ -120,14 +209,15 @@ class Editor(QTextEdit):
             self.highlighter.base = base
             self.highlighter.thumbnail.cache_clear()
             self.highlighter.active = -1
-            self.setPlainText(text)
-            cursor = self.textCursor()
-            cursor.select(QTextCursor.SelectionType.Document)
-            fmt = QTextBlockFormat()
-            fmt.setLineHeight(self.line_distance, QTextBlockFormat.LineHeightTypes.LineDistanceHeight.value)
-            cursor.mergeBlockFormat(fmt)
-            self.document().clearUndoRedoStacks()
-            self.highlighter.rehighlight()
+            with self.highlighter.batch_layout():
+                self.setPlainText(text)
+                cursor = self.textCursor()
+                cursor.select(QTextCursor.SelectionType.Document)
+                fmt = QTextBlockFormat()
+                fmt.setLineHeight(self.line_distance, QTextBlockFormat.LineHeightTypes.LineDistanceHeight.value)
+                cursor.mergeBlockFormat(fmt)
+                self.document().clearUndoRedoStacks()
+                self.highlighter.rehighlight()
             self.document().setModified(False)
             self.verticalScrollBar().setValue(0)
         finally:
@@ -459,12 +549,8 @@ class Editor(QTextEdit):
         self._boxes = []
         self._pictures = []
         self._equations = []
+        self._html_hits = []
         self._toc_links = []
-        if not self.highlighter.source:
-            painter = QPainter(self.viewport())
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            self._paint_blocks(painter)
-            painter.end()
         super().paintEvent(event)
         if self._picture_drag:
             _, _, original, _, width = self._picture_drag
@@ -478,42 +564,33 @@ class Editor(QTextEdit):
                 painter.fillRect(badge, QColor("#16695b"))
                 painter.setPen(QColor("white"))
                 painter.drawText(badge, Qt.AlignCenter, f"{width} px")
-        # Keep the insertion point visible even in Qt's blink-off phase. Use
-        # the final layout, since revealing Markdown can move the clicked text.
-        if self.hasFocus() and not self.isReadOnly():
-            cursor = self.textCursor()
-            if not cursor.hasSelection() and not cursor.block().layout().preeditAreaText():
-                caret = self.cursorRect()
-                if self.highlighter.toc(cursor.blockNumber(), cursor.block().text()):
-                    caret.setHeight(self.fontMetrics().height())
-                if caret.right() >= self.viewport().width():
-                    caret.moveRight(self.viewport().width() - 1)
-                painter = QPainter(self.viewport())
-                painter.fillRect(caret, QColor(self.highlighter.accent))
-                painter.end()
 
     def _paint_blocks(self, p):
         hl = self.highlighter
-        layout = self.document().documentLayout()
+        if hl.source:
+            return super()._paint_blocks(p)
         scroll = self.verticalScrollBar().value()
         width = self.viewport().width()
-        block = self.cursorForPosition(QPoint(0, 0)).block()
-        first_visible = block.blockNumber()
-        while block.isValid():
-            if not block.isVisible():
-                block = block.next()
-                continue
-            rect = layout.blockBoundingRect(block).translated(0, -scroll)
-            if rect.top() > self.viewport().height():
-                break
-            line = block.text()
+        first_visible = None
+        for block, rect, band in self.visible_blocks(width):
             row = block.blockNumber()
+            if first_visible is None:
+                first_visible = row
+            if fragment := hl.html.visible(row):
+                if row == max(first_visible, fragment.first):
+                    self._paint_html(p, fragment, scroll)
+                continue
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, not band)
+            if band:
+                p.fillRect(band, QColor(hl.code_theme.background))
+                continue
+            line = block.text()
+            if row in hl.html.rows:
+                continue
             active = row == hl.active
             m = PREFIX.match(line)
             equations = hl.formulas.get(row, ())
-            if in_fence(block):
-                p.fillRect(QRectF(0, rect.y()-2, width, rect.height()+6), QColor(hl.paper))
-            elif toc := hl.toc(row, line):
+            if toc := hl.toc(row, line):
                 self._toc_links.extend((box, row, action) for box, action in toc.paint(p, rect, self))
             elif equations and equations[0].start is None:
                 formula = equations[0]
@@ -522,7 +599,6 @@ class Editor(QTextEdit):
             elif not active and (image := hl.picture(line)) is not None:
                 size = picture_size(line, image)
                 if size.isEmpty():
-                    block = block.next()
                     continue
                 scale = min(1, width / size.width(), rect.height() / size.height())
                 destination = QRectF(0, 0, size.width()*scale, size.height()*scale)
@@ -545,14 +621,15 @@ class Editor(QTextEdit):
                 lines = block.layout()
                 first = lines.lineAt(0) if lines.lineCount() else None
                 if first is None or not first.isValid():
-                    block = block.next()
                     continue
                 x = first.cursorToX(len(m["space"]))[0]
                 y = rect.top() + first.y() + first.height()/2
                 accent = QColor(hl.accent)
                 if m["quote"]:
-                    p.fillRect(QRectF(0, rect.top()-8, width, rect.height()+16), QColor(hl.tint))
-                    p.fillRect(QRectF(0, rect.top()-8, 3, rect.height()+16), accent)
+                    top = rect.top() if in_fence(block.previous()) else rect.top() - 8
+                    bottom = rect.bottom() if in_fence(block.next()) else rect.bottom() + 8
+                    p.fillRect(QRectF(0, top, width, bottom - top), QColor(hl.tint))
+                    p.fillRect(QRectF(0, top, 3, bottom - top), accent)
                 elif m["task"]:
                     box = QRectF(x+2, y-7.5, 15, 15)
                     done = m["task"] != " "
@@ -572,9 +649,54 @@ class Editor(QTextEdit):
                     p.setBrush(accent)
                     p.drawEllipse(QRectF(x+3, y-2.5, 5, 5))
             if (equations and equations[0].start is not None and not active
-                    and row not in hl.table_pixels and not in_fence(block)):
+                    and row not in hl.table_pixels):
                 self._paint_inline_math(p, block, rect, equations)
-            block = block.next()
+
+    def _paint_html(self, painter, fragment, scroll):
+        doc = self.document()
+        first = doc.findBlockByNumber(fragment.first)
+        last = doc.findBlockByNumber(fragment.last)
+        if not first.isValid() or not last.isValid():
+            return
+        bounds = doc.documentLayout().blockBoundingRect
+        area = bounds(first).united(bounds(last)).translated(0, -scroll)
+        layout = self.highlighter.html.layout(fragment)
+        if hit := layout.paint(painter, area):
+            self._html_hits.append((*hit, fragment, layout.document))
+            # Keep the Markdown task checkbox interactive on mixed HTML rows.
+            prefix = PREFIX.match(first.text())
+            block = layout.document.firstBlock()
+            if (prefix and prefix["task"] and block.text().startswith(("☐", "☑"))
+                    and block.layout().lineCount()):
+                line = block.layout().lineAt(0)
+                if line.isValid():
+                    x = line.cursorToX(0)[0]
+                    width = line.cursorToX(1)[0] - x
+                    rect, scale = hit
+                    box = QRectF(x * scale, line.y() * scale, width * scale, line.height() * scale)
+                    self._boxes.append((box.translated(rect.topLeft()), first.position() + prefix.start("task")))
+
+    def _html_at(self, point):
+        for rect, scale, fragment, doc in self._html_hits:
+            if rect.contains(point) and self.highlighter.html.visible(fragment.first) is fragment:
+                return doc.documentLayout(), (point - rect.topLeft()) / scale
+        return None
+
+    def _html_link(self, point):
+        if hit := self._html_at(point):
+            layout, local = hit
+            return layout.anchorAt(local)
+        return ""
+
+    def viewportEvent(self, event):
+        if event.type() == QEvent.ToolTip and hasattr(self, "_html_hits"):
+            if hit := self._html_at(event.pos().toPointF()):
+                layout, local = hit
+                tip = layout.formatAt(local).toCharFormat().toolTip()
+                if tip:
+                    QToolTip.showText(event.globalPos(), f"<qt>{escape(tip)}</qt>", self.viewport())
+                    return True
+        return super().viewportEvent(event)
 
     def _paint_inline_math(self, painter, block, rect, equations):
         hl = self.highlighter
@@ -663,6 +785,16 @@ class Editor(QTextEdit):
     def mousePressEvent(self, event):
         self.tables.leave()
         if event.button() == Qt.MouseButton.LeftButton:
+            if not event.modifiers() and (link := self._html_link(event.position())):
+                url = QUrl(link)
+                if not self.html_context.activate(url, self):
+                    reader = getattr(self.window(), "reader", None)
+                    if reader and url.isRelative():
+                        if not url.path() and url.hasFragment():
+                            self.window().set_mode(2)
+                        reader._open_link(url)
+                event.accept()
+                return
             if not event.modifiers() and self._toc_action(event.position()):
                 event.accept()
                 return
@@ -724,7 +856,8 @@ class Editor(QTextEdit):
         super().mouseMoveEvent(event)
         if any(grip.contains(event.position()) for _, grip, _, _ in self._pictures):
             self.viewport().setCursor(Qt.SizeFDiagCursor)
-        elif any(rect.contains(event.position()) for rect, _, _ in self._toc_links):
+        elif (any(rect.contains(event.position()) for rect, _, _ in self._toc_links)
+              or self._html_link(event.position())):
             self.viewport().setCursor(Qt.PointingHandCursor)
         elif self.viewport().cursor().shape() in (Qt.SizeFDiagCursor, Qt.PointingHandCursor):
             self.viewport().setCursor(Qt.IBeamCursor)

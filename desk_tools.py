@@ -14,6 +14,7 @@ import library_copy
 import spelling
 from gutter import Margin
 from page_store import _walk, EXTENSIONS
+from startup_dialog import StartupDialog
 from writing import Writing, clipboard_md, replace_all, tsv_table
 
 
@@ -125,6 +126,7 @@ class DeskTools(QObject):
         self.margin = Margin(self)
         self.numbers.toggled.connect(lambda enabled: w.settings.setValue("codeNumbers", enabled))
         self.numbers.toggled.connect(self.margin.update)
+        add("设置", "启动设置…", "", lambda: StartupDialog(w).exec())
         add("设置", "字体、行距与版心…", "", self.appearance)
         add("设置", "自定义快捷键…", "", self.keys)
 

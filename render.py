@@ -11,15 +11,21 @@ from urllib.parse import unquote
 from markdown_it import MarkdownIt
 from markdown_it.renderer import RendererHTML
 from markdown_it.token import Token
-from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QSize, Qt, QUrl, Signal
+from mdit_py_plugins.deflist import deflist_plugin
+from mdit_py_plugins.gfm_autolink import gfm_autolink_plugin
+from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
-    QDesktopServices, QImage, QImageReader, QPageLayout, QPageSize, QPdfWriter,
-    QTextCursor, QTextDocument, QTextFormat,
+    QFontMetricsF, QImage, QImageReader, QPageLayout, QPageSize, QPdfWriter,
+    QTextBlockFormat, QTextCursor, QTextDocument, QTextFormat,
 )
 from PySide6.QtWidgets import QApplication, QFrame, QTextBrowser, QToolTip
+from shiboken6 import isValid
 
-from code_syntax import code_spans
-from rich_md import configure, index_headings, picture
+from code_syntax import code_tokens, language_label
+from html_context import HtmlContext, mail_url, web_url
+from html_markup import install as install_html
+from code_themes import CodeTheme, resolve_theme
+from rich_md import MARK_INK, MARK_PAPER, configure, index_headings, picture
 from storage import atomic_write
 
 
@@ -57,19 +63,25 @@ def _table_breaks(state):
 
 
 def parser(*, page=False) -> MarkdownIt:
-    options = {"html": False, "breaks": True, "tasklists": True}
+    options = {"html": True, "breaks": True, "tasklists": True}
     md = MarkdownIt("commonmark", options, renderer_cls=_Renderer if page else RendererHTML)
     md.enable(["table", "strikethrough"])
     md.core.ruler.before("text_join", "table_breaks", _table_breaks)
+    md.use(gfm_autolink_plugin).use(deflist_plugin)
+    install_html(md)
     return configure(md)
 
 
-def _highlight(code: str, language: str, dark: bool) -> str:
+def _highlight(code: str, language: str, dark: bool, code_theme: CodeTheme | None = None) -> str:
+    theme = code_theme or resolve_theme("default", dark)
     result = []
     last = 0
-    for start, end, colors in code_spans(code, language):
+    for start, end, kind in code_tokens(code, language):
+        color = theme.colors[kind]
+        if color == theme.foreground:
+            continue  # Plain identifiers and operators inherit the block colour.
         result.append(escape(code[last:start]))
-        result.append(f'<span style="color:{colors[dark]}">{escape(code[start:end])}</span>')
+        result.append(f'<span style="color:{color}">{escape(code[start:end])}</span>')
         last = end
     result.append(escape(code[last:]))
     return "".join(result)
@@ -77,6 +89,8 @@ def _highlight(code: str, language: str, dark: bool) -> str:
 
 def local_image(src: str, base: Path, limit: QSize) -> QImage | None:
     """仅读取文档目录内的位图，不向外部地址发请求。"""
+    if base is None:
+        return None
     name = unquote(src).replace("\\", "/")
     if not name or ":" in name or name.startswith("/") or ".." in name.split("/"):
         return None
@@ -148,7 +162,7 @@ class _Renderer(RendererHTML):
         token = tokens[idx]
         url = QUrl(token.attrGet("href") or "")
         if not (url.toString().startswith("#") or (env["qt"] and _page_link(url)) or
-                (url.isValid() and url.scheme() in ("https", "http") and url.host())):
+                web_url(token.attrGet("href") or "") or mail_url(token.attrGet("href") or "")):
             token.attrs.pop("href", None)
         return self.renderToken(tokens, idx, options, env)
 
@@ -189,22 +203,33 @@ class _Renderer(RendererHTML):
     def alert_close(self, tokens, idx, options, env):
         return "</td></tr></table>\n" if env["qt"] else self.renderToken(tokens, idx, options, env)
 
-    def _code_panel(self, html, env, code):
+    def _code_panel(self, html, env, token):
         if not env["qt"]:
             return html
         html = html.replace("\n</code>", "</code>")
-        header = ""
-        if env.get("snippets") is not None:
-            idx = len(env["snippets"])
-            env["snippets"].append(code)
-            header = f'<p align="right"><a href="moye-copy:{idx}">复制代码</a></p>'
+        table = '<table width="100%" cellspacing="0" cellpadding="12">'
+        if (snippets := env.get("snippets")) is not None:
+            # Keep the reader controls out of exports and the clipboard.
+            theme = env["code_theme"]
+            code = token.content
+            idx = len(snippets)
+            snippets.append(code)
+            label = language_label(token.info)
+            if len(label) > 32:
+                label = label[:31] + "…"
+            table += (f'<tr><td class="code-head">{escape(label)}</td>'
+                      f'<td class="code-head" align="right"><a href="moye-copy:{idx}">复制代码</a></td></tr>')
             if env["numbers"]:
-                width = len(str(len(code.splitlines())))
-                number = iter(range(1, len(code) + 2))
+                lines = code.count("\n") + int(not code.endswith("\n"))
+                width = len(str(lines))
+                number = iter(range(1, lines + 1))
                 html = re.sub(r'(<code(?: [^>]*)?>|\n)(?!</pre>|$)', lambda m:
-                    m[0] + f'<span style="color:#829395">{next(number):>{width}}  </span>', html)
-        return ('<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="code">'
-                + header + html + '</td></tr></table>\n')
+                    m[0] + f'<span style="color:{theme.muted}">{next(number):>{width}}  </span>',
+                    html, count=lines)
+            table += '<tr><td class="code" colspan="2">'
+        else:
+            table += '<tr><td class="code">'
+        return table + html + '</td></tr></table>\n'
 
     def fence(self, tokens, idx, options, env):
         token = tokens[idx]
@@ -213,21 +238,26 @@ class _Renderer(RendererHTML):
             if image:
                 return f'<p class="diagram" align="center">{image}</p>\n'
             return ('<p class="missing">Mermaid 图表未能绘制，已保留下方源码。</p>'
-                    + self._code_panel(super().fence(tokens, idx, options, env), env, token.content))
-        return self._code_panel(super().fence(tokens, idx, options, env), env, token.content)
+                    + self._code_panel(super().fence(tokens, idx, options, env), env, token))
+        return self._code_panel(super().fence(tokens, idx, options, env), env, token)
 
     def code_block(self, tokens, idx, options, env):
-        return self._code_panel(super().code_block(tokens, idx, options, env), env, tokens[idx].content)
+        return self._code_panel(super().code_block(tokens, idx, options, env), env, tokens[idx])
 
 
 def _page(text: str, base: Path, title: str, *, dark=False, size=17, qt_width=0,
-          numbers=False, snippets=None, css=""):
+          numbers=False, snippets=None, css="", code_theme: CodeTheme | None = None,
+          html_context=None, html_key="", interactive=None, standalone=False):
     if css:
         validate_css(css)
     md = parser(page=True)
+    theme = code_theme or resolve_theme("default", dark)
     env = {"base": base, "width": qt_width or 820, "qt": bool(qt_width), "size": size,
-           "dark": dark, "snippets": snippets, "numbers": numbers}
-    md.options["highlight"] = lambda code, lang, attrs: _highlight(code, lang, dark)
+           "dark": dark, "snippets": snippets, "numbers": numbers, "code_theme": theme}
+    env.update(html_context=html_context, html_key=html_key, html_counts=[0],
+               interactive=bool(qt_width and html_context and interactive is not False),
+               standalone=standalone)
+    md.options["highlight"] = lambda code, lang, attrs: _highlight(code, lang, dark, theme)
     tokens = md.parse(text, env)
     index_headings(tokens, env)
     body = md.renderer.render(tokens, md.options, env)
@@ -240,7 +270,7 @@ def _page(text: str, base: Path, title: str, *, dark=False, size=17, qt_width=0,
     page = f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; media-src 'self' http: https:; style-src 'unsafe-inline'">
 <title>{escape(title)}</title>
 <style>
 body {{ color:{ink}; background-color:{paper}; font-family:"Microsoft YaHei",sans-serif;
@@ -256,23 +286,34 @@ a,.check {{ color:{accent}; }}
 .task-list-item {{ list-style-type:none; }}
 input {{ accent-color:{accent}; }}
 .missing {{ color:{accent}; font-style:italic; }}
-code,pre {{ font-family:Consolas,monospace; font-size:{max(12,size-1)}px; background-color:{panel}; }}
-code {{ color:{accent}; padding:2px 4px; border-radius:4px; }}
+code,pre {{ font-family:Consolas,monospace; font-size:{max(12,size-1)}px; }}
+code {{ color:{accent}; background-color:{panel}; padding:2px 4px; border-radius:4px; }}
+pre,pre code {{ color:{theme.foreground}; background-color:{theme.background}; }}
 pre {{ padding:16px; margin:16px 0; line-height:150%; white-space:pre-wrap; border-radius:8px; }}
-pre code {{ color:{ink}; padding:0; }}
+pre code {{ padding:0; }}
 table {{ width:100%; border-collapse:collapse; margin:14px 0; }}
 th,td {{ border:1px solid {line}; padding:7px 12px; line-height:140%; vertical-align:middle; }}
 th {{ background-color:{panel}; font-weight:bold; text-align:left; }}
-td.code {{ border:0; padding:12px; background-color:{panel}; }}
+td.code,td.code-head {{ border:0; padding:12px; background-color:{theme.background}; }}
+td.code-head {{ border-bottom:1px solid {theme.border}; padding:7px 12px;
+    color:{theme.muted}; font-size:{max(12,size-3)}px; }}
+td.code-head a {{ color:{theme.accent}; text-decoration:none; }}
 td.code pre {{ margin:0; padding:0; }}
 td.quote p {{ margin:0; line-height:155%; }}
 blockquote,td.quote {{ margin:16px 0; padding:10px 16px; border:0;
     border-left:4px solid {accent}; background-color:{shade}; }}
 hr {{ color:{line}; border:0; border-top:1px solid {line}; }}
-img {{ max-width:100%; height:auto; }}
+img,video,audio {{ max-width:100%; }}
+figure {{ margin:12px 0; text-align:center; }}
+figcaption,caption {{ font-size:95%; text-align:center; }}
+details {{ margin:10px 0; padding:8px 12px; border:1px solid {line}; border-radius:6px; }}
+summary {{ cursor:pointer; font-weight:bold; color:{accent}; }}
+kbd {{ font-family:Consolas,monospace; border:1px solid {line}; padding:2px 5px; background-color:{panel}; border-radius:4px; }}
+mark {{ background-color:{MARK_PAPER}; color:{MARK_INK}; }}
+dt {{ font-weight:bold; }}
 .math img {{ vertical-align:middle; }}
 p.diagram {{ line-height:110%; margin:12px 0; }}
-.highlight {{ background-color:#ffe793; color:#463811; }}
+.highlight {{ background-color:{MARK_PAPER}; color:{MARK_INK}; }}
 .markdown-alert {{ margin:16px 0; border:0; border-left:4px solid {accent}; padding:6px 18px; background:{shade}; }}
 td.markdown-alert p {{ margin:2px 0; line-height:145%; }}
 .markdown-alert-title {{ color:{accent}; font-weight:bold; }}
@@ -281,6 +322,29 @@ td.markdown-alert p {{ margin:2px 0; line-height:145%; }}
 {css}
 </style></head><body>{body}</body></html>"""
     return page, list(env["anchors"])
+
+
+def set_qt_page(target: QTextBrowser | QTextDocument, page: str):
+    """Apply the paragraph's leading to its text, never multiply the image height."""
+    target.setHtml(page)
+    if "<img " not in page:
+        return
+    doc = target if isinstance(target, QTextDocument) else target.document()
+    device = doc.documentLayout().paintDevice()
+    pos = 0
+    while not (image := doc.find("\ufffc", pos)).isNull():
+        block = image.block()
+        pos = block.position() + block.length()
+        fmt = block.blockFormat()
+        if (fmt.lineHeightType() == QTextBlockFormat.ProportionalHeight.value
+                and fmt.lineHeight() > 100 and image.charFormat().isImageFormat()):
+            # Qt includes inline objects in the line box. A 172% paragraph
+            # otherwise reserves 740 px for a 430 px bitmap. Use the same
+            # minimum as a text line so wrapped captions keep their spacing.
+            metrics = QFontMetricsF(image.charFormat().font(), device)
+            minimum = metrics.lineSpacing() * fmt.lineHeight() / 100
+            fmt.setLineHeight(minimum, QTextBlockFormat.MinimumHeight.value)
+            image.setBlockFormat(fmt)
 
 
 def validate_css(css: str):
@@ -304,6 +368,10 @@ class Reader(QTextBrowser):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._anchors = []
+        self._context = None
+        self._last_page = None
+        self._resize = QTimer(self, singleShot=True, interval=120)
+        self._resize.timeout.connect(self._redisplay)
         self._snippets = []
         self.numbers = False
         self.setFrameShape(QFrame.Shape.NoFrame)
@@ -321,24 +389,51 @@ class Reader(QTextBrowser):
             self.pageRequested.emit(url)
         elif url.isRelative() and url.hasFragment():
             self.scrollToAnchor(url.fragment())
-        elif url.scheme() in ("http", "https") and url.host():
-            QDesktopServices.openUrl(url)
+        elif self._context is not None and isValid(self._context):
+            self._context.activate(url, self)
 
-    def display(self, text: str, base: Path, dark: bool, size: int):
+    def display(self, text: str, base: Path, dark: bool, size: int, *,
+                code_theme: CodeTheme | None = None, html_context=None):
+        if html_context is None:
+            html_context = HtmlContext()
+        if html_context is not self._context:
+            if self._context is not None and isValid(self._context):
+                self._context.changed.disconnect(self._redisplay)
+            self._context = html_context
+            html_context.changed.connect(self._redisplay)
+        self._resize.stop()
+        self._last_page = (text, base, dark, size, code_theme)
         self._snippets.clear()
         page, self._anchors = _page(text, base, "", dark=dark, size=size,
-                                    numbers=self.numbers, snippets=self._snippets,
-                                    qt_width=max(200, self.viewport().width() - 20))
-        self.setHtml(page)
+                                    numbers=self.numbers, snippets=self._snippets, code_theme=code_theme,
+                                    qt_width=max(200, self.viewport().width() - 20),
+                                    html_context=html_context)
+        set_qt_page(self, page)
         self.verticalScrollBar().setValue(0)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if (self._last_page and event.oldSize().width() != event.size().width()
+                and re.search(r"<(?:img|picture|table)\b", self._last_page[0], re.I)):
+            self._resize.start()
+
+    def _redisplay(self):
+        if self._last_page and isValid(self._context):
+            scroll = self.verticalScrollBar()
+            position = scroll.value()
+            text, base, dark, size, theme = self._last_page
+            self.display(text, base, dark, size, code_theme=theme, html_context=self._context)
+            scroll.setValue(position)
 
     def jump(self, index: int):
         if 0 <= index < len(self._anchors):
             self.scrollToAnchor(self._anchors[index])
 
 
-def export_html(dest: Path, text: str, base: Path, title: str, *, css=""):
-    page, _ = _page(text, base, title, css=css)
+def export_html(dest: Path, text: str, base: Path, title: str, *, css="",
+                code_theme: CodeTheme | None = None, html_context=None):
+    page, _ = _page(text, base, title, css=css, code_theme=code_theme, standalone=True,
+                    html_context=html_context)
     atomic_write(dest, page.encode("utf-8"))
 
 
@@ -356,7 +451,8 @@ def _keep_headings(document: QTextDocument):
         block = block.next()
 
 
-def export_pdf(dest: Path, text: str, base: Path, title: str, *, css=""):
+def export_pdf(dest: Path, text: str, base: Path, title: str, *, css="",
+               code_theme: CodeTheme | None = None, html_context=None):
     buffer = QBuffer()
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
     writer = QPdfWriter(buffer)
@@ -367,8 +463,9 @@ def export_pdf(dest: Path, text: str, base: Path, title: str, *, css=""):
     document = QTextDocument()
     document.setDocumentMargin(0)
     document.documentLayout().setPaintDevice(writer)
-    page, _ = _page(text, base, title, size=15, qt_width=writer.width() - 10, css=css)
-    document.setHtml(page)
+    page, _ = _page(text, base, title, size=15, qt_width=writer.width() - 10, css=css,
+                    code_theme=code_theme, html_context=html_context, interactive=False)
+    set_qt_page(document, page)
     document.setPageSize(writer.pageLayout().paintRectPixels(96).size())
     _keep_headings(document)
     document.print_(writer)

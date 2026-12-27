@@ -14,15 +14,15 @@ from lxml import etree
 from PySide6.QtCore import QBuffer, QIODevice
 from PySide6.QtGui import QColor, QImage, QPainter, QTextDocument
 
-from render import _page
+from render import _page, set_qt_page
 from storage import atomic_write
 
 
-def _parts(text, base, title, css=""):
-    document, _ = _page(text, base, title, css=css)
+def _parts(text, base, title, css="", *, code_theme=None, html_context=None):
+    document, _ = _page(text, base, title, css=css, code_theme=code_theme, html_context=html_context)
     body = document.split("<body>", 1)[1].rsplit("</body>", 1)[0]
     styles = document.split("<style>", 1)[1].split("</style>", 1)[0]
-    # Input is the app's own XHTML fragment, with raw HTML disabled.
+    # Only the renderer’s sanitized XHTML fragment is parsed here.
     body = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "\uFFFD", body)
     body = re.sub(r"<input\b[^>]*>", lambda m:
                   "<span>☑</span>" if "checked=" in m[0] else "<span>☐</span>", body)
@@ -42,15 +42,16 @@ def _png(node):
     return b64decode(src.partition(",")[2], validate=True)
 
 
-def export_png(dest, text, base, title, *, css="", width=900):
+def export_png(dest, text, base, title, *, css="", width=900, code_theme=None, html_context=None):
     """Rasterize with the same Qt layout as the reader, with an allocation limit."""
     if not 480 <= width <= 2048:
         raise ValueError("长图宽度应在 480 至 2048 像素之间。")
     margin = round(width * .055)
-    page, _ = _page(text, base, title, size=20, qt_width=width - margin * 2, css=css)
+    page, _ = _page(text, base, title, size=20, qt_width=width - margin * 2, css=css,
+                    code_theme=code_theme, html_context=html_context, interactive=False)
     doc = QTextDocument()
     doc.setDocumentMargin(margin)
-    doc.setHtml(page)
+    set_qt_page(doc, page)
     doc.setTextWidth(width)
     size = doc.size()
     width = max(width, math.ceil(size.width()))
@@ -72,8 +73,8 @@ def export_png(dest, text, base, title, *, css="", width=900):
     atomic_write(dest, bytes(data.data()))
 
 
-def export_epub(dest, text, base, title, *, css=""):
-    article, styles = _parts(text, base, title, css)
+def export_epub(dest, text, base, title, *, css="", code_theme=None, html_context=None):
+    article, styles = _parts(text, base, title, css, code_theme=code_theme, html_context=html_context)
     title = escape(title)
     ident = "urn:uuid:" + str(uuid4())
     modified = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -108,7 +109,7 @@ def export_epub(dest, text, base, title, *, css=""):
         for node in article.iter():
             align = node.attrib.pop("align", None)
             if align:
-                node.set("style", f"text-align:{align}")
+                node.set("style", (node.get("style", "") + f";text-align:{align}").lstrip(";"))
             node.attrib.pop("target", None)
         article_xml = etree.tostring(article, encoding="unicode", method="xml")
         book.writestr("OEBPS/article.xhtml", prefix + article_xml + "</body></html>")
@@ -126,7 +127,7 @@ def export_epub(dest, text, base, title, *, css=""):
     atomic_write(dest, buf.getvalue())
 
 
-def export_docx(dest, text, base, title, *, css=""):
+def export_docx(dest, text, base, title, *, css="", html_context=None):
     """Build real paragraphs, headings, lists, links, images and editable tables."""
     from docx import Document
     from docx.enum.text import WD_COLOR_INDEX
@@ -135,7 +136,7 @@ def export_docx(dest, text, base, title, *, css=""):
     from docx.opc.constants import RELATIONSHIP_TYPE
     from docx.shared import Cm, Pt, RGBColor
 
-    tree, _ = _parts(text, base, title)
+    tree, _ = _parts(text, base, title, html_context=html_context)
     result = Document()
     result.core_properties.title = title[:250]
     section = result.sections[0]
@@ -187,19 +188,21 @@ def export_docx(dest, text, base, title, *, css=""):
             if not value:
                 return
             run = paragraph.add_run(value)
-            if "strong" in styles or "th" in styles or "markdown-alert-title" in styles:
+            if "strong" in styles or "b" in styles or "th" in styles or "markdown-alert-title" in styles:
                 run.bold = True
-            if "em" in styles:
+            if "em" in styles or "i" in styles:
                 run.italic = True
-            if "s" in styles:
+            if "u" in styles or "ins" in styles:
+                run.underline = True
+            if "s" in styles or "del" in styles or "strike" in styles:
                 run.font.strike = True
-            if "code" in styles:
+            if "code" in styles or "kbd" in styles:
                 run.font.name, run.font.size = "Consolas", Pt(10)
             if "sup" in styles:
                 run.font.superscript = True
             if "sub" in styles:
                 run.font.subscript = True
-            if "highlight" in styles:
+            if "highlight" in styles or "mark" in styles:
                 run.font.highlight_color = WD_COLOR_INDEX.YELLOW
             color = re.search(r"color:\s*#([A-Fa-f0-9]{6})", node.get("style", ""))
             if color:
@@ -218,21 +221,41 @@ def export_docx(dest, text, base, title, *, css=""):
     def block(node, quote=False, ordered=False, depth=0):
         tag = node.tag
         if tag == "table":
-            rows = list(node.iter("tr"))
-            if not rows:
+            rows = node.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr")
+            # Locate unoccupied cells before merging, since later rows can
+            # start part way across the grid beneath a rowspan.
+            occupied, placements = set(), []
+            cols = 0
+            for i, row in enumerate(rows):
+                j = 0
+                for cell in row.iterchildren("td", "th"):
+                    height = min(len(rows) - i, int(cell.get("rowspan", "1")))
+                    width = int(cell.get("colspan", "1"))
+                    while any((i, x) in occupied for x in range(j, j + width)):
+                        j += 1
+                    if (j + width) * len(rows) > 50000:
+                        raise ValueError("Word 表格过大，请拆分表格后导出。")
+                    placements.append((cell, i, j, height, width))
+                    occupied.update((y, x) for y in range(i + 1, i + height)
+                                    for x in range(j, j + width))
+                    j += width
+                    cols = max(cols, j)
+            if not cols:
                 return
-            cols = max(len(row) for row in rows)
             table = result.add_table(rows=len(rows), cols=cols)
             table.style = "Table Grid"
-            for i, row in enumerate(rows):
-                for j, cell in enumerate(row):
-                    p = table.cell(i, j).paragraphs[0]
-                    align = cell.get("style", "")
-                    p.alignment = 1 if "center" in align else 2 if "right" in align else 0
-                    inline(cell, p, limit=max(40, 600 / cols - 16))
+            for cell, i, j, height, width in placements:
+                dest = table.cell(i, j)
+                if width > 1 or height > 1:
+                    dest = dest.merge(table.cell(i + height - 1, j + width - 1))
+                p = dest.paragraphs[0]
+                align = cell.get("align") or cell.get("style", "")
+                p.alignment = 1 if "center" in align else 2 if "right" in align else 0
+                inline(cell, p, limit=max(40, 600 * width / cols))
             return
-        if tag in ("article", "section", "blockquote", "ul", "ol") or (
-                tag == "div" and node.get("class") != "math"):
+        if tag in ("article", "section", "blockquote", "ul", "ol", "figure", "details", "dl") or (
+                tag == "div" and node.get("class") != "math" and not (node.text or "").strip()
+                and not any((child.tail or "").strip() for child in node)):
             for child in node:
                 block(child, quote or tag == "blockquote", tag == "ol", depth)
             return
