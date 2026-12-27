@@ -11,18 +11,26 @@ from urllib.parse import unquote
 from markdown_it import MarkdownIt
 from markdown_it.renderer import RendererHTML
 from markdown_it.token import Token
-from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QSize, Qt, QUrl
+from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import (
     QDesktopServices, QImage, QImageReader, QPageLayout, QPageSize, QPdfWriter,
     QTextCursor, QTextDocument, QTextFormat,
 )
-from PySide6.QtWidgets import QFrame, QTextBrowser
+from PySide6.QtWidgets import QApplication, QFrame, QTextBrowser, QToolTip
 
 from code_syntax import code_spans
+from rich_md import configure, index_headings, picture
 from storage import atomic_write
 
 
 _CELL_BREAK = re.compile(r"<br[ \t]*/?>", re.IGNORECASE)
+IMAGE_WIDTH = re.compile(r"(?<!\S)width=([1-9][0-9]{0,3})(?:px)?(?=\s|$)", re.IGNORECASE)
+
+
+def image_width(title):
+    """Read an optional width hint from the standard Markdown title string."""
+    match = IMAGE_WIDTH.search(title or "")
+    return min(4096, int(match[1])) if match else None
 
 
 def _table_breaks(state):
@@ -48,11 +56,12 @@ def _table_breaks(state):
         cell.children = children
 
 
-def parser() -> MarkdownIt:
+def parser(*, page=False) -> MarkdownIt:
     options = {"html": False, "breaks": True, "tasklists": True}
-    md = MarkdownIt("commonmark", options).enable(["table", "strikethrough"])
+    md = MarkdownIt("commonmark", options, renderer_cls=_Renderer if page else RendererHTML)
+    md.enable(["table", "strikethrough"])
     md.core.ruler.before("text_join", "table_breaks", _table_breaks)
-    return md
+    return configure(md)
 
 
 def _highlight(code: str, language: str, dark: bool) -> str:
@@ -97,7 +106,7 @@ def local_image(src: str, base: Path, limit: QSize) -> QImage | None:
     return None if image.isNull() else image
 
 
-def _image(src: str, base: Path, max_width: int) -> tuple[str, int] | None:
+def _image(src: str, base: Path, max_width: int, requested=None) -> tuple[str, int] | None:
     image = local_image(src, base, QSize(2048, 3072))
     if image is None:
         return None
@@ -106,7 +115,8 @@ def _image(src: str, base: Path, max_width: int) -> tuple[str, int] | None:
     if image.isNull() or not image.save(png, "PNG"):
         return None
     data = b64encode(png.data()).decode("ascii")
-    display_width = min(max_width, image.width(), round(1.35 * max_width * image.width() / image.height()))
+    display_width = min(max_width, requested or image.width(),
+                        round(1.35 * max_width * image.width() / image.height()))
     return f"data:image/png;base64,{data}", max(1, display_width)
 
 
@@ -128,17 +138,6 @@ class _Renderer(RendererHTML):
 
     def heading_open(self, tokens, idx, options, env):
         token = tokens[idx]
-        title = self.renderInlineAsText(tokens[idx + 1].children, options, env)
-        stem = re.sub(r"[^\w -]", "", title).lower().replace(" ", "-") or "section"
-        anchors = env["anchors"]
-        key = stem
-        suffix = anchors.get(stem, 1)
-        while key in anchors:
-            key = f"{stem}-{suffix}"
-            suffix += 1
-        anchors[stem] = suffix
-        anchors.setdefault(key, 1)
-        token.attrSet("id", key)
         if env["qt"]:
             # Qt 的 h1…h6 标签会覆盖自定义字号。
             token.attrSet("class", token.tag)
@@ -148,7 +147,7 @@ class _Renderer(RendererHTML):
     def link_open(self, tokens, idx, options, env):
         token = tokens[idx]
         url = QUrl(token.attrGet("href") or "")
-        if not (url.toString().startswith("#") or
+        if not (url.toString().startswith("#") or (env["qt"] and _page_link(url)) or
                 (url.isValid() and url.scheme() in ("https", "http") and url.host())):
             token.attrs.pop("href", None)
         return self.renderToken(tokens, idx, options, env)
@@ -156,7 +155,7 @@ class _Renderer(RendererHTML):
     def image(self, tokens, idx, options, env):
         token = tokens[idx]
         src = token.attrGet("src") or ""
-        image = _image(src, env["base"], env["width"])
+        image = _image(src, env["base"], env["width"], image_width(token.attrGet("title")))
         if image is None:
             alt = self.renderInlineAsText(token.children, options, env)
             return f'<span class="missing">〔图片 · {escape(alt or "未加载")}〕</span>'
@@ -181,25 +180,57 @@ class _Renderer(RendererHTML):
     def blockquote_close(self, tokens, idx, options, env):
         return "</td></tr></table>\n" if env["qt"] else "</blockquote>\n"
 
-    def _code_panel(self, html, env):
+    def alert_open(self, tokens, idx, options, env):
+        if env["qt"]:
+            classes = tokens[idx].attrGet("class")
+            return f'<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="{classes}">'
+        return self.renderToken(tokens, idx, options, env)
+
+    def alert_close(self, tokens, idx, options, env):
+        return "</td></tr></table>\n" if env["qt"] else self.renderToken(tokens, idx, options, env)
+
+    def _code_panel(self, html, env, code):
         if not env["qt"]:
             return html
         html = html.replace("\n</code>", "</code>")
+        header = ""
+        if env.get("snippets") is not None:
+            idx = len(env["snippets"])
+            env["snippets"].append(code)
+            header = f'<p align="right"><a href="moye-copy:{idx}">复制代码</a></p>'
+            if env["numbers"]:
+                width = len(str(len(code.splitlines())))
+                number = iter(range(1, len(code) + 2))
+                html = re.sub(r'(<code(?: [^>]*)?>|\n)(?!</pre>|$)', lambda m:
+                    m[0] + f'<span style="color:#829395">{next(number):>{width}}  </span>', html)
         return ('<table width="100%" cellspacing="0" cellpadding="12"><tr><td class="code">'
-                + html + '</td></tr></table>\n')
+                + header + html + '</td></tr></table>\n')
 
     def fence(self, tokens, idx, options, env):
-        return self._code_panel(super().fence(tokens, idx, options, env), env)
+        token = tokens[idx]
+        if token.info.strip().lower() == "mermaid":
+            image = picture("mermaid", token.content, env)
+            if image:
+                return f'<p class="diagram" align="center">{image}</p>\n'
+            return ('<p class="missing">Mermaid 图表未能绘制，已保留下方源码。</p>'
+                    + self._code_panel(super().fence(tokens, idx, options, env), env, token.content))
+        return self._code_panel(super().fence(tokens, idx, options, env), env, token.content)
 
     def code_block(self, tokens, idx, options, env):
-        return self._code_panel(super().code_block(tokens, idx, options, env), env)
+        return self._code_panel(super().code_block(tokens, idx, options, env), env, tokens[idx].content)
 
 
-def _page(text: str, base: Path, title: str, *, dark=False, size=17, qt_width=0):
-    md = parser()
-    env = {"base": base, "width": qt_width or 820, "qt": bool(qt_width), "anchors": {}}
+def _page(text: str, base: Path, title: str, *, dark=False, size=17, qt_width=0,
+          numbers=False, snippets=None, css=""):
+    if css:
+        validate_css(css)
+    md = parser(page=True)
+    env = {"base": base, "width": qt_width or 820, "qt": bool(qt_width), "size": size,
+           "dark": dark, "snippets": snippets, "numbers": numbers}
     md.options["highlight"] = lambda code, lang, attrs: _highlight(code, lang, dark)
-    body = _Renderer().render(md.parse(text, env), md.options, env)
+    tokens = md.parse(text, env)
+    index_headings(tokens, env)
+    body = md.renderer.render(tokens, md.options, env)
     ink, paper, accent = (("#dce3e4", "#202426", "#75cfba") if dark else
                           ("#303a3c", "#ffffff", "#16786c"))
     line, panel, shade = (("#435052", "#2a3033", "#263c39") if dark else
@@ -239,27 +270,64 @@ blockquote,td.quote {{ margin:16px 0; padding:10px 16px; border:0;
     border-left:4px solid {accent}; background-color:{shade}; }}
 hr {{ color:{line}; border:0; border-top:1px solid {line}; }}
 img {{ max-width:100%; height:auto; }}
+.math img {{ vertical-align:middle; }}
+p.diagram {{ line-height:110%; margin:12px 0; }}
+.highlight {{ background-color:#ffe793; color:#463811; }}
+.markdown-alert {{ margin:16px 0; border:0; border-left:4px solid {accent}; padding:6px 18px; background:{shade}; }}
+td.markdown-alert p {{ margin:2px 0; line-height:145%; }}
+.markdown-alert-title {{ color:{accent}; font-weight:bold; }}
+.markdown-alert-warning,.markdown-alert-caution {{ border-left-color:#cc771a; }}
+.markdown-alert-warning .markdown-alert-title,.markdown-alert-caution .markdown-alert-title {{ color:#ce7519; }}
+{css}
 </style></head><body>{body}</body></html>"""
     return page, list(env["anchors"])
 
 
+def validate_css(css: str):
+    """User styles are local decorations only, never imports or resource URLs."""
+    if len(css) > 30000 or re.search(r"[<>@\\]|/\*|\b(?:url|expression|image-set)\s*\(", css, re.I):
+        raise ValueError("样式仅支持本地 CSS 排版规则，请移除链接、导入、注释和 HTML。")
+    if css.count("{") != css.count("}"):
+        raise ValueError("请检查 CSS 的大括号。")
+
+
+def _page_link(url):
+    return (url.isValid() and url.isRelative() and not url.authority()
+            and not url.path().startswith(("/", "\\")) and ":" not in url.path()
+            and "\\" not in url.path() and not url.hasQuery()
+            and url.path().lower().endswith((".md", ".mdown", ".markdown")))
+
+
 class Reader(QTextBrowser):
+    pageRequested = Signal(object)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._anchors = []
+        self._snippets = []
+        self.numbers = False
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.document().setDocumentMargin(0)
         self.setOpenLinks(False)
         self.anchorClicked.connect(self._open_link)
 
     def _open_link(self, url: QUrl):
-        if url.isRelative() and url.hasFragment():
+        if url.scheme() == "moye-copy":
+            idx = url.path()
+            if re.fullmatch(r"[0-9]{1,8}", idx) and int(idx) < len(self._snippets):
+                QApplication.clipboard().setText(self._snippets[int(idx)])
+                QToolTip.showText(self.cursor().pos(), "代码已复制", self)
+        elif _page_link(url):
+            self.pageRequested.emit(url)
+        elif url.isRelative() and url.hasFragment():
             self.scrollToAnchor(url.fragment())
         elif url.scheme() in ("http", "https") and url.host():
             QDesktopServices.openUrl(url)
 
     def display(self, text: str, base: Path, dark: bool, size: int):
+        self._snippets.clear()
         page, self._anchors = _page(text, base, "", dark=dark, size=size,
+                                    numbers=self.numbers, snippets=self._snippets,
                                     qt_width=max(200, self.viewport().width() - 20))
         self.setHtml(page)
         self.verticalScrollBar().setValue(0)
@@ -269,8 +337,8 @@ class Reader(QTextBrowser):
             self.scrollToAnchor(self._anchors[index])
 
 
-def export_html(dest: Path, text: str, base: Path, title: str):
-    page, _ = _page(text, base, title)
+def export_html(dest: Path, text: str, base: Path, title: str, *, css=""):
+    page, _ = _page(text, base, title, css=css)
     atomic_write(dest, page.encode("utf-8"))
 
 
@@ -288,7 +356,7 @@ def _keep_headings(document: QTextDocument):
         block = block.next()
 
 
-def export_pdf(dest: Path, text: str, base: Path, title: str):
+def export_pdf(dest: Path, text: str, base: Path, title: str, *, css=""):
     buffer = QBuffer()
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
     writer = QPdfWriter(buffer)
@@ -299,7 +367,7 @@ def export_pdf(dest: Path, text: str, base: Path, title: str):
     document = QTextDocument()
     document.setDocumentMargin(0)
     document.documentLayout().setPaintDevice(writer)
-    page, _ = _page(text, base, title, size=15, qt_width=writer.width() - 10)
+    page, _ = _page(text, base, title, size=15, qt_width=writer.width() - 10, css=css)
     document.setHtml(page)
     document.setPageSize(writer.pageLayout().paintRectPixels(96).size())
     _keep_headings(document)

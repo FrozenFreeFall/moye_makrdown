@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QImage, QInputMethodEvent, QTextCursor
+from PySide6.QtGui import QColor, QImage, QInputMethodEvent, QPainter, QTextCursor, QTextLayout
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
@@ -132,6 +132,25 @@ class EditorTests(unittest.TestCase):
         self.app.sendEvent(self.editor, QInputMethodEvent())
         self.assert_caret()
         self.assertFalse(self.win.dirty)
+
+    def test_task_marker_waits_for_line_layout(self):
+        self.win.load(Document("标题\n- [ ] 待办\n后文"))
+        self.app.processEvents()
+        ed = self.editor
+        self.assertEqual(len(ed._boxes), 1)
+        doc = ed.document()
+        task = doc.findBlockByNumber(1)
+        task.layout().clearLayout()
+        ed._boxes.clear()
+        image = QImage(ed.viewport().size(), QImage.Format_ARGB32)
+        # Fail safely instead of letting an invalid QTextLine crash the test process.
+        with patch.object(QTextLayout, "lineAt", side_effect=AssertionError("No lines yet")):
+            with QPainter(image) as painter:
+                ed._paint_blocks(painter)
+        self.assertFalse(ed._boxes)
+        doc.markContentsDirty(task.position(), task.length())
+        ed.viewport().grab()
+        self.assertEqual(len(ed._boxes), 1)
 
     def test_task_and_list_continuation(self):
         self.win.load(Document("- [ ] 今天\n\n12. 明天"))

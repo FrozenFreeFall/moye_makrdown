@@ -91,11 +91,12 @@ class Sidebar(QFrame):
     create = Signal()
     theme = Signal()
     help = Signal()
+    viewChanged = Signal(int)
 
     def __init__(self):
         super().__init__()
         self.setObjectName("sidebar")
-        self.setFixedWidth(238)
+        self.setFixedWidth(280)
         layout = column(self)
         header = QWidget()
         header.setFixedHeight(56)
@@ -114,12 +115,13 @@ class Sidebar(QFrame):
 
         tabs = QFrame()
         tabs.setObjectName("tabs")
-        line = row(tabs, (15, 3, 15, 3), 0)
+        line = row(tabs, (8, 3, 8, 3), 0)
         self.tabs = [tool("outline", "显示大纲", lambda: self.switch(0), " 大纲", True, 16),
-                     tool("file", "浏览文件", lambda: self.switch(1), " 文件", True, 16)]
-        for tab in self.tabs:
-            tab.setFixedWidth(100)
-            line.addWidget(tab)
+                     tool("file", "浏览文件", lambda: self.switch(1), " 文件", True, 16),
+                     tool("pages", "知识库页面", lambda: self.switch(2), " 页面", True, 16),
+                     tool("git", "版本管理  Ctrl+Shift+G", lambda: self.switch(3), " 版本", True, 16)]
+        for index in (2, 0, 1, 3):
+            line.addWidget(self.tabs[index], 1)
         layout.addWidget(tabs)
         layout.addSpacing(10)
 
@@ -165,6 +167,12 @@ class Sidebar(QFrame):
         self.empty.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         self.empty.setContentsMargins(0, 42, 0, 0)
         self.stack.addWidget(self.empty)
+        from page_panel import PagePanel
+        from git_ui import GitPanel
+        self.library = PagePanel()
+        self.git = GitPanel()
+        self.stack.addWidget(self.library)
+        self.stack.addWidget(self.git)
         layout.addWidget(self.stack, 1)
         self.art = Hills()
         layout.addWidget(self.art)
@@ -176,21 +184,29 @@ class Sidebar(QFrame):
         bottom.addStretch()
         bottom.addWidget(tool("help", "打开使用指南", self.help.emit, size=17))
         layout.addWidget(footer)
-        self.switch(0)
+        self.switch(2)
 
     def _open(self, index):
         if not self.model.isDir(index):
             self.picked.emit(Path(self.model.filePath(index)))
 
-    def set_folder(self, folder):
+    def set_folder(self, folder, *, show=True):
         self.tree.setRootIndex(self.model.setRootPath(str(folder)))
         self.tree.show()
         self.history.setMaximumHeight(130)
         self.folder.setText(self.fontMetrics().elidedText(folder.name or str(folder), Qt.TextElideMode.ElideMiddle, 174))
         self.folder.setToolTip(str(folder) + "\n点击切换文件夹")
-        self.switch(1)
+        if show:
+            self.switch(1)
+
+    def clear_folder(self):
+        self.tree.hide()
+        self.folder.setText("打开文件夹…")
+        self.folder.setToolTip("")
+        self.history.setMaximumHeight(16777215)
 
     def recent(self, paths):
+        self.library.recents = paths
         self.history.clear()
         self.recent_label.setVisible(bool(paths))
         for path in paths:
@@ -202,8 +218,11 @@ class Sidebar(QFrame):
         for n, tab in enumerate(self.tabs):
             tab.setChecked(n == index)
             recolor(tab, bool(self.property("dark")))
-        self.stack.setCurrentIndex(index if index or self.outline.count() else 2)
+        self.setFixedWidth(340 if index == 3 else 280)
+        self.stack.setCurrentWidget((self.outline if self.outline.count() else self.empty,
+                                     self.files, self.library, self.git)[index])
         self.art.setVisible(index == 0 and self.height() >= 570)
+        self.viewChanged.emit(index)
 
     def resizeEvent(self, event):
         self.art.setVisible(self.tabs[0].isChecked() and self.height() >= 570)
@@ -239,11 +258,18 @@ def stylesheet(dark):
         QLineEdit, QToolTip, QComboBox {{ background:{bg}; }}
         QFrame#sidebar {{ background:{side}; border-right:1px solid {line}; }}
         QLabel#brand {{ font-size:19px; font-weight:bold; }}
+        QFrame#aboutBanner {{ background:{side}; border-bottom:1px solid {line}; }}
+        QLabel#aboutName {{ font-size:26px; font-weight:bold; }}
+        QLabel#aboutVersion {{ color:{accent}; background:{selected}; font-size:12px;
+            padding:2px 7px; border-radius:5px; }}
+        QPushButton#website {{ color:{accent}; border:none; padding:2px 0; }}
+        QPushButton#website:hover, QPushButton#website:focus {{ text-decoration:underline; }}
+        QFrame#aboutFooter {{ border-top:1px solid {line}; }}
         QLabel#muted, #footer QLabel {{ color:{soft}; font-size:13px; }}
         QFrame#header {{ border-bottom:1px solid {line}; }}
         QFrame#footer {{ border-top:1px solid {line}; }}
         QFrame#tabs {{ border-bottom:1px solid {line}; }}
-        QMenuBar::item {{ padding:6px 9px; border-radius:5px; }}
+        QMenuBar::item {{ padding:6px 7px; border-radius:5px; }}
         QMenuBar::item:selected, QMenu::item:selected, QToolButton:hover,
         QPushButton:hover, QTreeView::item:hover, QListWidget::item:hover {{ background:{hover}; }}
         QMenu, QToolTip {{ border:1px solid {line}; padding:5px; }}
@@ -253,18 +279,29 @@ def stylesheet(dark):
         QToolButton {{ border:none; padding:6px 7px; border-radius:6px; color:{soft}; }}
         QToolButton:checked, QTreeView::item:selected, QListWidget::item:selected {{
             background:{selected}; color:{accent}; }}
-        #tabs QToolButton {{ padding:7px; border-radius:0; border-bottom:2px solid transparent; }}
+        #tabs QToolButton {{ padding:7px 3px; border-radius:0; border-bottom:2px solid transparent; }}
         #tabs QToolButton:checked {{ color:{accent}; border-bottom-color:{accent}; background:transparent; font-weight:bold; }}
         #header QFrame#modes {{ background:{side}; border-radius:7px; }}
         #modes QToolButton {{ font-size:13px; padding:5px 9px; }}
         #modes QToolButton:checked {{ background:{selected}; color:{accent}; }}
         #footer QToolButton, #sidebar > QWidget > QToolButton {{ font-size:13px; }}
         #findBar {{ border-bottom:1px solid {line}; }}
+        QFrame#breadcrumbs {{ border-bottom:1px solid {line}; }}
+        #breadcrumbs QToolButton, #pagePanel QToolButton {{ padding:5px 6px; font-size:13px; }}
+        #pagePanel #pageFilters QToolButton {{ padding:5px 3px; }}
+        #pagePanel QToolButton#libraryName {{ font-size:15px; font-weight:bold; color:{fg}; }}
+        #pagePanel QToolButton#libraryName::menu-indicator {{ image:none; }}
+        #pagePanel QTreeWidget {{ border:none; outline:none; }}
+        #pagePanel QTreeWidget::item {{ height:32px; border-radius:5px; }}
+        #pagePanel QTreeWidget::item:hover, #pageActions {{ background:{hover}; }}
+        #pagePanel QTreeWidget::item:selected {{ background:{selected}; color:{accent}; }}
+        #pagePanel QPushButton#newLibrary {{ background:{selected}; color:{accent}; border:none; padding:9px; }}
         QLineEdit, QPushButton, QComboBox {{ border:1px solid {line}; border-radius:5px; padding:5px 9px; }}
         QPushButton:default, QLineEdit:focus {{ border-color:{accent}; }}
         QListWidget, QTreeView, QTextEdit, QTextBrowser {{ border:none; outline:none; }}
         QListWidget {{ padding:2px 10px; }}
         QListWidget#history {{ padding:0; }}
+        QListWidget#gitChanges {{ background:{side}; padding:0; }}
         QTreeView::item, QListWidget::item {{ height:32px; padding:0 10px; border-radius:6px; }}
         QTreeView::item {{ padding:0 2px; }}
         QScrollBar:vertical {{ background:transparent; width:9px; margin:0; }}

@@ -101,12 +101,15 @@ class TableController(QObject):
         for view in self.views:
             sizes = view.configure(view.model, view.raw, width)
             for n, height in enumerate(sizes, view.model.start):
-                pixels[n] = self._font_pixels(height)
+                pixels[n] = self._font_pixels(height, ed.line_distance)
         old, hl.table_pixels = hl.table_pixels, pixels
         if old.keys() != pixels.keys():
             # A table may have become prose, or moved past a code fence.
             hl.rehighlight()
         elif old != pixels:
+            # Finish Qt's pending width reflow before invalidating individual
+            # table rows. Otherwise later paragraphs can be left with no lines.
+            ed.document().documentLayout().documentSize()
             for n, px in pixels.items():
                 if old[n] != px:
                     hl.rehighlightBlock(ed.document().findBlockByNumber(n))
@@ -126,14 +129,14 @@ class TableController(QObject):
 
     @staticmethod
     @lru_cache(maxsize=256)
-    def _font_pixels(height):
-        # The editor adds 5px between text blocks. Reserve the rest with a
+    def _font_pixels(height, distance=5):
+        # The editor adds space between text blocks. Reserve the rest with a
         # transparent glyph instead of mutating block formats and undo history.
         font = QFont("Microsoft YaHei")
         font.setPixelSize(100)
-        px = max(1, ceil((height-5) * 100 / QFontMetricsF(font).height()))
+        px = max(1, ceil((height-distance) * 100 / QFontMetricsF(font).height()))
         font.setPixelSize(px)
-        if QFontMetricsF(font).height() < height - 5:
+        if QFontMetricsF(font).height() < height - distance:
             px += 1
         return px
 
@@ -143,6 +146,7 @@ class TableController(QObject):
         doc = self.editor.document()
         for grid in self.views:
             b = doc.findBlockByNumber(grid.model.start)
+            grid.setVisible(b.isValid() and b.isVisible())
             if b.isValid():
                 y = doc.documentLayout().blockBoundingRect(b).top()
                 grid.move(0, round(y) - self.editor.verticalScrollBar().value())

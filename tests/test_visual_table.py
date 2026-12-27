@@ -300,6 +300,34 @@ class VisualTableTests(unittest.TestCase):
         self.assertFalse(self.win.dirty)
         self.assertFalse(self.editor.document().isUndoAvailable())
 
+    def test_scroll_after_reflowing_tables_in_long_document(self):
+        table = "| A | B |\n| --- | --- |\n| foo | " + "更多介绍，请阅读安装说明。" * 6 + " |"
+        tasks = "\n".join("- [ ] " + "这段说明文字在较窄的窗口里会换行。" * 5 for _ in range(25))
+        source = (table + "\n\n" + tasks + "\n\n") * 5 + "- [ ] 文档末尾"
+        self.load(source)
+        ed = self.editor
+        doc = ed.document()
+        self.assertEqual(len(self.tables.views), 5)
+        for width in (840, 1200):
+            self.win.resize(width, 780)
+            self.app.processEvents()
+            self.app.processEvents()
+            doc.documentLayout().documentSize()
+            missing = [i for i in range(doc.blockCount())
+                       if not doc.findBlockByNumber(i).layout().lineCount()]
+            self.assertEqual(missing, [])
+            bar = ed.verticalScrollBar()
+            for y in range(0, bar.maximum(), ed.viewport().height() // 2):
+                bar.setValue(y)
+                self.app.processEvents()
+            bar.setValue(bar.maximum())
+            self.app.processEvents()
+            self.assertIn(doc.lastBlock().position() + 3, [pos for _, pos in ed._boxes])
+            bar.setValue(0)
+        self.assertEqual(ed.markdown(), source)
+        self.assertFalse(self.win.dirty)
+        self.assertFalse(doc.isUndoAvailable())
+
     def test_two_tables_scrolling_and_search(self):
         self.load(SOURCE + "\n\n" + SOURCE)
         self.assertEqual(len(self.tables.views), 2)

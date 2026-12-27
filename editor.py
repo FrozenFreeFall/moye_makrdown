@@ -7,11 +7,13 @@ from PySide6.QtGui import (
     QColor, QContextMenuEvent, QFont, QKeySequence, QPainter, QPainterPath, QPen,
     QTextBlockFormat, QTextCursor,
 )
-from PySide6.QtWidgets import QTextEdit
+from PySide6.QtWidgets import QApplication, QInputDialog, QTextEdit
 
 from code_syntax import language_name
 from highlight import FENCE, HEADING, MONO, PREFIX, RULE, MarkdownHighlighter, in_fence, units
+from highlight import picture_size, with_image_width
 from table_controller import TableController
+from toc_preview import TocPreview
 
 Move = QTextCursor.MoveOperation
 KEEP = QTextCursor.MoveMode.KeepAnchor
@@ -33,6 +35,7 @@ class Editor(QTextEdit):
     imagePasted = Signal(object)
     zoomRequested = Signal(int)
     edited = Signal()
+    commitRequested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -45,6 +48,13 @@ class Editor(QTextEdit):
         self.highlighter = MarkdownHighlighter(self.document())
         self._loading = False
         self._boxes = []
+        self._pictures = []
+        self._equations = []
+        self._toc_links = []
+        self._picture_drag = None
+        self.viewport().setMouseTracking(True)
+        self.body_family = "Microsoft YaHei"
+        self.line_distance = 5
         self.tables = TableController(self)
         self.cursorPositionChanged.connect(self.track_cursor)
         self.document().contentsChange.connect(self._contents_changed)
@@ -55,16 +65,42 @@ class Editor(QTextEdit):
 
     def track_cursor(self):
         if not self._loading:
-            self.highlighter.set_active(self.textCursor().blockNumber())
+            hl = self.highlighter
+            old, row = hl.active, self.textCursor().blockNumber()
+            hl.set_active(row)
+            if old != row and (old in hl.tocs or row in hl.tocs):
+                self.tables.position()
+                self.viewport().update()
+
+    def set_tocs(self, rows, headings):
+        """Use the exact source locations already parsed for the sidebar outline."""
+        hl = self.highlighter
+        old = hl.tocs
+        if old.keys() == rows and (not rows or next(iter(old.values())).headings == headings):
+            return
+        self._toc_links.clear()
+        hl.tocs = {row: TocPreview(headings, old[row].page if row in old else 0) for row in rows}
+        if hl.source:
+            return
+        # A moved or removed marker may leave a transparent format on another block.
+        if old.keys() != rows:
+            hl.rehighlight()
+        else:
+            self.document().documentLayout().documentSize()
+            for row in rows:
+                hl.rehighlightBlock(self.document().findBlockByNumber(row))
+        self.tables.position()
+        self.viewport().update()
 
     def apply_style(self, size, dark, source):
         if source and self.tables.current:
             self.tables.to_source()
         hl = self.highlighter
+        self._toc_links.clear()
         hl.configure(size, dark)
         hl.source = source
         font = QFont()
-        font.setFamilies(MONO if source else ["Microsoft YaHei", "Microsoft YaHei UI", "sans-serif"])
+        font.setFamilies(MONO if source else [self.body_family, "Microsoft YaHei UI", "sans-serif"])
         font.setPixelSize(size)
         self.document().setDefaultFont(font)
         self.setTabStopDistance(size * 2.2)
@@ -73,6 +109,11 @@ class Editor(QTextEdit):
         self.viewport().update()
 
     def load(self, text, base=None):
+        self._end_resize()
+        self._pictures.clear()
+        self._equations.clear()
+        self._toc_links.clear()
+        self.highlighter.tocs.clear()
         self.tables.reset()
         self._loading = True
         try:
@@ -83,7 +124,7 @@ class Editor(QTextEdit):
             cursor = self.textCursor()
             cursor.select(QTextCursor.SelectionType.Document)
             fmt = QTextBlockFormat()
-            fmt.setLineHeight(5, QTextBlockFormat.LineHeightTypes.LineDistanceHeight.value)
+            fmt.setLineHeight(self.line_distance, QTextBlockFormat.LineHeightTypes.LineDistanceHeight.value)
             cursor.mergeBlockFormat(fmt)
             self.document().clearUndoRedoStacks()
             self.highlighter.rehighlight()
@@ -101,6 +142,8 @@ class Editor(QTextEdit):
         self.tables.leave()
         block = self.document().findBlockByNumber(number)
         if block.isValid():
+            if not block.isVisible():
+                self.unfold()
             c = QTextCursor(block)
             c.movePosition(Move.EndOfBlock)
             self.setTextCursor(c)
@@ -245,15 +288,60 @@ class Editor(QTextEdit):
         return menu
 
     def contextMenuEvent(self, event):
+        if (event.reason() == QContextMenuEvent.Reason.Mouse and not self.isReadOnly()
+                and not self.highlighter.source):
+            for image, grip, block, line in self._pictures:
+                if not image.contains(event.pos()) or not block.isValid() or block.text() != line:
+                    continue
+                menu = self.createStandardContextMenu(event.pos())
+                menu.addSeparator()
+                resize = menu.addAction("设置图片显示宽度…")
+                reset = menu.addAction("恢复图片默认大小")
+                action = menu.exec(event.globalPos())
+                menu.deleteLater()
+                if action == resize:
+                    width, ok = QInputDialog.getInt(self, "图片显示宽度", "宽度（像素）",
+                                                    max(16, round(image.width())), 16, 4096)
+                    if ok:
+                        self._set_picture_width(block, line, width)
+                elif action == reset:
+                    self._set_picture_width(block, line, None)
+                return
         cursor = (self.textCursor() if event.reason() == QContextMenuEvent.Reason.Keyboard
                   else self.cursorForPosition(event.pos()))
         if self.isReadOnly() or not in_fence(cursor.block()):
             return super().contextMenuEvent(event)
         menu = self.createStandardContextMenu(event.pos())
         menu.addSeparator()
+        menu.addAction("复制代码", lambda: self.copy_code(cursor.block()))
         self.add_language_menu(menu, cursor.block())
         menu.exec(event.globalPos())
         menu.deleteLater()
+
+    def copy_code(self, block=None):
+        opening = self._code_opening(block)
+        if opening is None:
+            return
+        lines = []
+        block = opening.next()
+        while block.isValid() and block.userState() > 0:
+            lines.append(block.text())
+            block = block.next()
+        QApplication.clipboard().setText("\n".join(lines))
+
+    def visibility(self, start, end, visible):
+        doc = self.document()
+        b = doc.findBlockByNumber(start)
+        while b.isValid() and b.blockNumber() < end:
+            b.setVisible(visible)
+            b.setLineCount(1 if visible else 0)
+            b = b.next()
+        doc.markContentsDirty(0, doc.characterCount())
+        self.viewport().update()
+        self.tables.position()
+
+    def unfold(self):
+        self.visibility(0, self.document().blockCount(), True)
 
     def _continue_line(self, c):
         line = c.block().text()
@@ -290,6 +378,9 @@ class Editor(QTextEdit):
     def keyPressEvent(self, event):
         c = self.textCursor()
         key, mods = event.key(), event.modifiers()
+        if self._picture_drag and key == KEY.Key_Escape:
+            self._end_resize()
+            return
         if event.matches(QKeySequence.StandardKey.Undo):
             self.undo()
             return
@@ -298,6 +389,9 @@ class Editor(QTextEdit):
             return
         if self.tables.views and not mods & CTRL and self.tables.from_cursor():
             self.tables.current.cell.keyPressEvent(event)
+            return
+        if key in (KEY.Key_Return, KEY.Key_Enter) and mods == CTRL:
+            self.commitRequested.emit()
             return
         if key in (KEY.Key_Return, KEY.Key_Enter) and mods in (Qt.KeyboardModifier.NoModifier, SHIFT):
             if mods == SHIFT:
@@ -341,6 +435,15 @@ class Editor(QTextEdit):
         elif mime.hasImage() and not mime.hasText():
             self.imagePasted.emit(mime.imageData())
         elif mime.hasText():
+            if ("\t" in mime.text() and "\n" in mime.text().rstrip("\r\n")
+                    and not in_fence(self.textCursor().block()) and not self.textCursor().block().text()
+                    and ("<table" in mime.html().lower() or "Excel" in mime.html())):
+                from writing import tsv_table
+                try:
+                    self.insertPlainText(tsv_table(mime.text()) + "\n")
+                    return
+                except ValueError:
+                    pass
             self.insertPlainText(mime.text())
 
     def dropEvent(self, event):
@@ -354,18 +457,35 @@ class Editor(QTextEdit):
 
     def paintEvent(self, event):
         self._boxes = []
+        self._pictures = []
+        self._equations = []
+        self._toc_links = []
         if not self.highlighter.source:
             painter = QPainter(self.viewport())
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             self._paint_blocks(painter)
             painter.end()
         super().paintEvent(event)
+        if self._picture_drag:
+            _, _, original, _, width = self._picture_drag
+            rect = QRectF(0, 0, width, width * original.height() / original.width())
+            rect.moveCenter(original.center())
+            with QPainter(self.viewport()) as painter:
+                painter.setPen(QPen(QColor(self.highlighter.accent), 2, Qt.DashLine))
+                painter.drawRect(rect)
+                badge = QRectF(0, 0, 104, 32)
+                badge.moveCenter(rect.center())
+                painter.fillRect(badge, QColor("#16695b"))
+                painter.setPen(QColor("white"))
+                painter.drawText(badge, Qt.AlignCenter, f"{width} px")
         # Keep the insertion point visible even in Qt's blink-off phase. Use
         # the final layout, since revealing Markdown can move the clicked text.
         if self.hasFocus() and not self.isReadOnly():
             cursor = self.textCursor()
             if not cursor.hasSelection() and not cursor.block().layout().preeditAreaText():
                 caret = self.cursorRect()
+                if self.highlighter.toc(cursor.blockNumber(), cursor.block().text()):
+                    caret.setHeight(self.fontMetrics().height())
                 if caret.right() >= self.viewport().width():
                     caret.moveRight(self.viewport().width() - 1)
                 painter = QPainter(self.viewport())
@@ -378,25 +498,55 @@ class Editor(QTextEdit):
         scroll = self.verticalScrollBar().value()
         width = self.viewport().width()
         block = self.cursorForPosition(QPoint(0, 0)).block()
+        first_visible = block.blockNumber()
         while block.isValid():
+            if not block.isVisible():
+                block = block.next()
+                continue
             rect = layout.blockBoundingRect(block).translated(0, -scroll)
             if rect.top() > self.viewport().height():
                 break
             line = block.text()
-            active = block.blockNumber() == hl.active
+            row = block.blockNumber()
+            active = row == hl.active
             m = PREFIX.match(line)
+            equations = hl.formulas.get(row, ())
             if in_fence(block):
                 p.fillRect(QRectF(0, rect.y()-2, width, rect.height()+6), QColor(hl.paper))
+            elif toc := hl.toc(row, line):
+                self._toc_links.extend((box, row, action) for box, action in toc.paint(p, rect, self))
+            elif equations and equations[0].start is None:
+                formula = equations[0]
+                if row == max(first_visible, formula.first):
+                    self._paint_equation(p, formula, scroll)
             elif not active and (image := hl.picture(line)) is not None:
-                scale = min(1, width / image.width(), rect.height() / image.height())
-                destination = QRectF(0, 0, image.width()*scale, image.height()*scale)
+                size = picture_size(line, image)
+                if size.isEmpty():
+                    block = block.next()
+                    continue
+                scale = min(1, width / size.width(), rect.height() / size.height())
+                destination = QRectF(0, 0, size.width()*scale, size.height()*scale)
                 destination.moveCenter(rect.center())
                 p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
                 p.drawImage(destination, image)
+                if not self.isReadOnly() and destination.width() > 0:
+                    grip = QRectF(destination.right()-13, destination.bottom()-13, 13, 13)
+                    p.save()
+                    p.setBrush(QColor(hl.accent))
+                    p.setPen(QPen(QColor("white"), 1.5))
+                    p.drawRoundedRect(grip, 3, 3)
+                    p.restore()
+                    self._pictures.append((destination, grip.adjusted(-3, -3, 3, 3), block, line))
             elif not active and RULE.fullmatch(line):
                 p.fillRect(QRectF(0, rect.center().y(), width, 1), QColor(hl.muted))
-            elif m and not active:
-                first = block.layout().lineAt(0)
+            elif m and not active and not m["num"]:
+                # During reflow even a visible block can have no lines yet.
+                # Calling cursorToX on an invalid QTextLine crashes native Qt.
+                lines = block.layout()
+                first = lines.lineAt(0) if lines.lineCount() else None
+                if first is None or not first.isValid():
+                    block = block.next()
+                    continue
                 x = first.cursorToX(len(m["space"]))[0]
                 y = rect.top() + first.y() + first.height()/2
                 accent = QColor(hl.accent)
@@ -421,11 +571,111 @@ class Editor(QTextEdit):
                     p.setPen(Qt.PenStyle.NoPen)
                     p.setBrush(accent)
                     p.drawEllipse(QRectF(x+3, y-2.5, 5, 5))
+            if (equations and equations[0].start is not None and not active
+                    and row not in hl.table_pixels and not in_fence(block)):
+                self._paint_inline_math(p, block, rect, equations)
             block = block.next()
+
+    def _paint_inline_math(self, painter, block, rect, equations):
+        hl = self.highlighter
+        line = block.text()
+        for formula in equations:
+            preview = formula.preview(hl.size, hl.dark)
+            if not preview:
+                continue
+            image, w, h = preview
+            pos = units(line[:formula.start])
+            run = block.layout().lineForTextPosition(pos)
+            if run.isValid():
+                x = rect.x() + run.cursorToX(pos)[0] + 2
+                scale = min(1, max(1, self.viewport().width() - x - 2) / w, run.height() / h)
+                y = rect.y() + run.y() + (run.height() - h * scale) / 2
+                painter.setRenderHint(QPainter.SmoothPixmapTransform)
+                painter.drawImage(QRectF(x, y, w * scale, h * scale), image)
+
+    def _paint_equation(self, painter, formula, scroll):
+        hl = self.highlighter
+        preview = formula.preview(hl.size, hl.dark)
+        if not preview:
+            return
+        image, width, height = preview
+        doc = self.document()
+        first = doc.findBlockByNumber(formula.first)
+        last = doc.findBlockByNumber(formula.last)
+        bounds = doc.documentLayout().blockBoundingRect
+        area = bounds(first).united(bounds(last)).translated(0, -scroll)
+        editing = formula.first <= hl.active <= formula.last
+        if editing:
+            # Use spare space next to the editable TeX without obscuring the source.
+            used = 0
+            block = first
+            while block.isValid() and block.blockNumber() <= formula.last:
+                used = max(used, block.layout().maximumWidth())
+                block = block.next()
+            if used + width + 24 > area.width() or height > area.height():
+                return
+            area.setLeft(max(used + 12, (area.width() - width) / 2))
+        scale = min(1, area.width() / width, area.height() / height)
+        destination = QRectF(0, 0, width * scale, height * scale)
+        destination.moveCenter(area.center())
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        painter.drawImage(destination, image)
+        if not editing:
+            self._equations.append((destination, formula))
+
+    def _edit_equation(self, point):
+        for rect, formula in self._equations:
+            if not rect.contains(point) or formula not in self.highlighter.formulas.get(formula.first, ()):
+                continue
+            # A click on the centered image would otherwise land after the opening $$.
+            block = self.document().findBlockByNumber(formula.first)
+            if block.text().strip() == "$$":
+                block = block.next()
+            text = block.text().rstrip()
+            if block.blockNumber() == formula.last:
+                text = text[:-2].rstrip()
+            cursor = QTextCursor(block)
+            cursor.setPosition(block.position() + units(text))
+            self.setTextCursor(cursor)
+            return True
+        return False
+
+    def _toc_action(self, point):
+        for rect, row, (action, value) in self._toc_links:
+            if not rect.contains(point):
+                continue
+            block = self.document().findBlockByNumber(row)
+            toc = self.highlighter.toc(row, block.text()) if block.isValid() else None
+            if not toc or not block.isVisible():
+                continue
+            if action == "jump":
+                self.jump(value)
+            else:
+                toc.page += value
+                self.document().documentLayout().documentSize()
+                self.highlighter.rehighlightBlock(block)
+                self.tables.position()
+                self.viewport().update()
+            self._toc_links.clear()
+            return True
+        return False
 
     def mousePressEvent(self, event):
         self.tables.leave()
         if event.button() == Qt.MouseButton.LeftButton:
+            if not event.modifiers() and self._toc_action(event.position()):
+                event.accept()
+                return
+            if not self.isReadOnly() and not self.highlighter.source:
+                if not event.modifiers() and self._edit_equation(event.position()):
+                    event.accept()
+                    return
+                for image, grip, block, line in self._pictures:
+                    if grip.contains(event.position()) and block.isValid() and block.text() == line:
+                        self._picture_drag = (block, line, image, event.position(), round(image.width()))
+                        self.viewport().setCursor(Qt.SizeFDiagCursor)
+                        event.accept()
+                        return
             for rect, pos in self._boxes:
                 if rect.contains(event.position()) and self._span(pos-1, pos+2).lower() in ("[ ]", "[x]"):
                     c = self.textCursor()
@@ -437,3 +687,55 @@ class Editor(QTextEdit):
                     return
         super().mousePressEvent(event)
         self.track_cursor()
+
+    def _set_picture_width(self, block, line, width):
+        if (self.isReadOnly() or self.highlighter.source or not block.isValid()
+                or block.document() != self.document() or block.text() != line or in_fence(block)):
+            return
+        updated = with_image_width(line, width)
+        if updated != line:
+            cursor = QTextCursor(block)
+            cursor.movePosition(Move.EndOfBlock, KEEP)
+            cursor.beginEditBlock()
+            cursor.insertText(updated)
+            cursor.endEditBlock()
+            self.viewport().update()
+
+    def _end_resize(self):
+        if self._picture_drag:
+            self._picture_drag = None
+            self.viewport().setCursor(Qt.IBeamCursor)
+            self.viewport().update()
+
+    def _drag_width(self, position):
+        _, _, image, start, _ = self._picture_drag
+        dx, dy = position.x() - start.x(), position.y() - start.y()
+        # The image is centered so moving one edge changes both halves.
+        delta = dx if abs(dx) >= abs(dy) else dy * image.width() / image.height()
+        return max(16, min(max(16, self.viewport().width()), round(image.width() + 2 * delta)))
+
+    def mouseMoveEvent(self, event):
+        if self._picture_drag:
+            width = self._drag_width(event.position())
+            self._picture_drag = (*self._picture_drag[:4], width)
+            self.viewport().update()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+        if any(grip.contains(event.position()) for _, grip, _, _ in self._pictures):
+            self.viewport().setCursor(Qt.SizeFDiagCursor)
+        elif any(rect.contains(event.position()) for rect, _, _ in self._toc_links):
+            self.viewport().setCursor(Qt.PointingHandCursor)
+        elif self.viewport().cursor().shape() in (Qt.SizeFDiagCursor, Qt.PointingHandCursor):
+            self.viewport().setCursor(Qt.IBeamCursor)
+
+    def mouseReleaseEvent(self, event):
+        if self._picture_drag and event.button() == Qt.LeftButton:
+            block, line, image, _, _ = self._picture_drag
+            width = self._drag_width(event.position())
+            self._end_resize()
+            if abs(width - image.width()) >= 2:
+                self._set_picture_width(block, line, width)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)

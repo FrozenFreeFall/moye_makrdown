@@ -1,12 +1,15 @@
 """Presentation-only Markdown formatting. The QTextDocument always contains source."""
 import re
 from functools import lru_cache
+from math import ceil
 
-from PySide6.QtCore import QSize
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextBlockUserData, QTextCharFormat
 
 from code_syntax import MAX_CODE_CHARS, code_spans, language_name
-from render import local_image
+from math_preview import find_formulas
+from render import IMAGE_WIDTH, image_width, local_image
+from rich_md import TOC_LINE
 
 HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+|$)")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
@@ -24,7 +27,36 @@ INLINE = re.compile(
     r"(?P<em>\*|(?<!\w)_)(?P<italic>[^\s*_](?:[^*_]*?[^\s*_])?)(?P=em))"
 )
 MONO = ["Cascadia Mono", "Consolas", "Microsoft YaHei UI"]
-PICTURE = re.compile(r"^ {0,3}!\[[^\]]*\]\((?:<([^>]+)>|([^\s]+))\) *$")
+PICTURE = re.compile(
+    r"""^ {0,3}!\[(?:\\.|[^\]\\])*\]\((?:<([^>]+)>|([^\s]+?))"""
+    r"""(?P<attr>[ \t]+(?P<quote>["'])(?P<title>(?:\\.|(?!(?P=quote))[^\\])*)(?P=quote))?"""
+    r"""(?P<end>[ \t]*\)[ \t]*)$""")
+
+
+def with_image_width(line, width):
+    """Only change the presentation hint, preserving the alt text, title and path."""
+    match = PICTURE.fullmatch(line)
+    if not match:
+        return line
+    title = match["title"] or ""
+    value = f"width={width}" if width else ""
+    if not match["attr"]:
+        pos = match.start("end")
+        return line[:pos] + f' "{value}"' + line[pos:] if value else line
+    updated = (IMAGE_WIDTH.sub(value, title) if IMAGE_WIDTH.search(title)
+               else (title + " " + value)).strip()
+    if not updated:
+        return line[:match.start("attr")] + line[match.end("attr"):]
+    return line[:match.start("title")] + updated + line[match.end("title"):]
+
+
+def picture_size(line, image):
+    match = PICTURE.fullmatch(line)
+    requested = image_width(match["title"]) if match else None
+    if requested:
+        # Keep tall scans manageable while editing. Export still uses the requested width.
+        return image.size().scaled(QSize(requested, 1024), Qt.KeepAspectRatio)
+    return image.size().boundedTo(image.size().scaled(QSize(790, 300), Qt.KeepAspectRatio))
 
 
 def units(text):
@@ -98,18 +130,28 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         self.active = -1
         self.source = False
         self.base = None
-        self.thumbnail = lru_cache(maxsize=32)(
-            lambda src: local_image(src, self.base, QSize(790, 300)))
+        self.thumbnail = lru_cache(maxsize=20)(
+            lambda src: local_image(src, self.base, QSize(1024, 900)))
         self._fences = {}
+        self.formulas = {}
+        self.tocs = {}
         self.table_pixels = {}
         self.configure(17, False)
         super().__init__(document)
-        document.contentsChange.connect(self._refresh_code)
+        document.contentsChange.connect(self._refresh_markup)
 
-    def _refresh_code(self, _position, removed, added):
+    def _refresh_markup(self, _position, removed, added):
         if not (removed or added):
             return
         text = self.document().toRawText().replace("\u2029", "\n")
+        old, self.formulas = self.formulas, find_formulas(text)
+        if not self.source:
+            # Editing either delimiter can change the presentation of untouched rows.
+            for row in old.keys() | self.formulas.keys():
+                if old.get(row) != self.formulas.get(row):
+                    block = self.document().findBlockByNumber(row)
+                    if block.isValid():
+                        self.rehighlightBlock(block)
         fences = {}
         if "```" in text or "~~~" in text:
             lines = text.split("\n")
@@ -152,6 +194,12 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         match = PICTURE.fullmatch(line) if self.base else None
         return self.thumbnail(match[1] or match[2]) if match else None
 
+    def toc(self, row, line):
+        if (not self.source and row != self.active and row in self.tocs
+                and row not in self.table_pixels and TOC_LINE.fullmatch(line)):
+            return self.tocs[row]
+        return None
+
     def configure(self, size, dark):
         self.size = size
         self.dark = dark
@@ -171,11 +219,25 @@ class MarkdownHighlighter(QSyntaxHighlighter):
             return
         old, self.active = self.active, number
         if not self.source:
+            rows = {old, number}
             for n in (old, number):
+                for formula in self.formulas.get(n, ()):
+                    rows.update(range(formula.first, formula.last + 1))
+            for n in rows:
                 if n >= 0:
                     block = self.document().findBlockByNumber(n)
                     if block.isValid():
                         self.rehighlightBlock(block)
+
+    def _spacer(self, height, width=0):
+        font = QFont("Microsoft YaHei")
+        font.setPixelSize(ceil(height))
+        font.setStretch(1)
+        if width:
+            font.setLetterSpacing(QFont.AbsoluteSpacing, width)
+        fmt = QTextCharFormat(self.hidden)
+        fmt.setFont(font)
+        return fmt
 
     def highlightBlock(self, line):
         previous = self.previousBlockState()
@@ -185,17 +247,13 @@ class MarkdownHighlighter(QSyntaxHighlighter):
             return
         # The grid paints the cells. The underlying text still participates
         # in native undo, save, search, and source-mode editing.
-        if not self.source and (px := self.table_pixels.get(self.currentBlock().blockNumber())):
-            font = QFont("Microsoft YaHei")
-            font.setPixelSize(px)
-            font.setStretch(1)
-            spacer = QTextCharFormat(self.hidden)
-            spacer.setFont(font)
-            self.setFormat(0, units(line[0]), spacer)
+        row = self.currentBlock().blockNumber()
+        if not self.source and (px := self.table_pixels.get(row)):
+            self.setFormat(0, units(line[0]), self._spacer(px))
             self.setFormat(units(line[0]), units(line[1:]), self.hidden)
             return
         size = self.size
-        active = self.source or self.currentBlock().blockNumber() == self.active
+        active = self.source or row == self.active
         plain = font_format(size, self.ink, mono=self.source)
         marker = font_format(size, self.muted, mono=self.source)
         delimiter = marker if active else self.hidden
@@ -223,13 +281,29 @@ class MarkdownHighlighter(QSyntaxHighlighter):
                     if right <= len(line):
                         paint(left, right, font_format(size - 1, colors[self.dark], mono=True))
             return
+        if toc := self.toc(row, line):
+            paint(0, len(line), self.hidden)
+            paint(0, 1, self._spacer(toc.spacer_pixels(size)))
+            return
+        equations = self.formulas.get(row, ())
+        if equations and equations[0].start is None:
+            formula = equations[0]
+            if (self.source or formula.first <= self.active <= formula.last
+                    or not (preview := formula.preview(size, self.dark))):
+                paint(0, len(line), plain)
+            else:
+                paint(0, len(line), self.hidden)
+                if row == formula.first:
+                    paint(0, 1, self._spacer(max(size, preview[2])))
+            return
         if RULE.fullmatch(line):
             paint(0, len(line), delimiter)
             return
         if not active and (image := self.picture(line)) is not None:
             # A transparent leading glyph reserves height without adding objects
             # or recording a document mutation in the undo stack.
-            paint(0, 1, font_format(max(size, round(image.height() * .81)), "transparent"))
+            height = picture_size(line, image).height()
+            paint(0, 1, self._spacer(max(size, height)))
             paint(1, len(line), self.hidden)
             return
 
@@ -288,3 +362,15 @@ class MarkdownHighlighter(QSyntaxHighlighter):
             paint(m.start(), left, delimiter)
             paint(left, right, fmt)
             paint(right, m.end(), delimiter)
+
+        for formula in equations:
+            a, b = formula.start, formula.end
+            if b > len(line):
+                continue  # Qt may highlight the edited line before contentsChange fires.
+            preview = None if active else formula.preview(self.size, self.dark)
+            if preview:
+                _, width, height = preview
+                paint(a, a + 1, self._spacer(max(size, height), width + 4))
+                paint(a + 1, b, self.hidden)
+            else:
+                paint(a, b, plain)

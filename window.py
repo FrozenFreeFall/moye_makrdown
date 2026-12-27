@@ -2,14 +2,17 @@
 from bisect import bisect_right
 from functools import partial
 import re
+import sys
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QLabel, QMainWindow, QMenuBar, QMessageBox, QSizePolicy, QStackedWidget,
+    QApplication, QFrame, QLabel, QMainWindow, QMenu, QMenuBar, QSizePolicy, QStackedWidget, QSplitter,
     QToolButton, QWidget,
 )
 
+from about_dialog import AboutDialog
+from edit_shortcuts import EditShortcuts
 from editor import Editor
 from findbar import FindBar
 from icons import icon
@@ -48,15 +51,31 @@ class Window(QMainWindow):
         main = column(body)
         self.header = self._make_header()
         main.addWidget(self.header)
+        self.tabstrip = QFrame()
+        self.tabstrip.setObjectName("documents")
+        main.addWidget(self.tabstrip)
+        self.breadcrumbs = QFrame()
+        self.breadcrumbs.setObjectName("breadcrumbs")
+        self.crumbs = row(self.breadcrumbs, (16, 1, 12, 3), 3)
+        self.breadcrumbs.hide()
+        main.addWidget(self.breadcrumbs)
         self.find = FindBar(self.editor)
         main.addWidget(self.find)
         self.pages = QStackedWidget()
         self.pages.addWidget(self.editor)
         self.pages.addWidget(self.reader)
-        main.addWidget(self.pages, 1)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.addWidget(self.pages)
+        self.splitter.splitterMoved.connect(self._resize_paper)
+        main.addWidget(self.splitter, 1)
         self.footer = self._make_footer()
         main.addWidget(self.footer)
         self._menus()
+        compact = QMenu(self.compact_menu)
+        compact.addActions(self.menus.actions())
+        self.compact_menu.setMenu(compact)
+        self.sidebar.viewChanged.connect(lambda _: QTimer.singleShot(0, self._resize_paper))
         self.editor.cursorPositionChanged.connect(self.position_changed)
         self.editor.tables.activeChanged.connect(self.position_changed)
         self.editor.zoomRequested.connect(self.zoom)
@@ -76,12 +95,19 @@ class Window(QMainWindow):
         self.menus = QMenuBar()
         self.menus.setNativeMenuBar(False)
         self.menus.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.compact_menu = QToolButton()
+        self.compact_menu.setText("菜单")
+        self.compact_menu.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.compact_menu.hide()
+        bar.addWidget(self.compact_menu)
         bar.addWidget(self.menus, 1, Qt.AlignmentFlag.AlignVCenter)
-        bar.addWidget(tool("save", "保存  Ctrl+S", self.save))
+        bar.addStretch(0)
+        bar.addWidget(tool("save", "保存  Ctrl+S", self.save_focused))
         bar.addWidget(tool("find", "查找  Ctrl+F", self.open_find))
         bar.addSpacing(6)
         segment = QFrame()
         segment.setObjectName("modes")
+        segment.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         buttons = row(segment, (3, 3, 3, 3), 1)
         self.mode_buttons = []
         for index, (art, title, tip) in enumerate([
@@ -99,7 +125,7 @@ class Window(QMainWindow):
         footer = QFrame()
         footer.setFixedHeight(38)
         footer.setObjectName("footer")
-        bar = row(footer, (19, 0, 12, 0), 18)
+        bar = row(footer, (14, 0, 10, 0), 13)
         self.doc_label = QLabel()
         self.doc_label.setTextFormat(Qt.TextFormat.PlainText)
         self.doc_label.setMinimumWidth(35)
@@ -108,6 +134,10 @@ class Window(QMainWindow):
         self.encoding = QLabel()
         self.scale = tool(None, "恢复默认字号", lambda: self.zoom(0))
         bar.addWidget(self.doc_label, 1)
+        self.git_status = tool("git", "版本管理  Ctrl+Shift+G", lambda: self.workspace.show(3),
+                               " Git", size=15)
+        self.git_status.hide()
+        bar.addWidget(self.git_status)
         for label in (self.count, self.position, self.encoding, self.scale):
             bar.addWidget(label)
         bar.addWidget(tool("focus", "专注模式  F8", self.toggle_focus, size=16))
@@ -134,24 +164,27 @@ class Window(QMainWindow):
         command("打开文件夹…", "Ctrl+Shift+O", self.choose_folder)
         self.recent_menu = menu.addMenu("最近打开")
         menu.addSeparator()
-        command("保存", "Ctrl+S", self.save)
+        command("新建知识库…", None, lambda: self.workspace.action("newLibrary"))
+        command("打开知识库…", "Ctrl+Alt+O", lambda: self.workspace.action("openLibrary"))
+        command("新建页面…", "Ctrl+Alt+N", lambda: self.workspace.action("new"))
+        command("新建子页面…", None, lambda: self.workspace.action("child", self.doc.path))
+        command("导入 Markdown 文件…", None, lambda: self.workspace.action("import"))
+        command("导入文件夹…", None, lambda: self.workspace.action("importDir"))
+        menu.addSeparator()
+        command("保存", "Ctrl+S", self.save_focused)
         command("另存为…", "Ctrl+Shift+S", partial(self.save, True))
         menu.addSeparator()
-        command("导出为 PDF…", "Ctrl+P", partial(self.export, "pdf"))
+        command("导出为 PDF…", "Ctrl+Alt+P", partial(self.export, "pdf"))
         command("导出为 HTML…", None, partial(self.export, "html"))
+        command("导出为 Markdown…", None, partial(self.export, "md"))
         menu.addSeparator()
         command("退出", "Ctrl+Q", self.close)
         menu = self.menus.addMenu("编辑")
-        for title, key, func in [
-            ("撤销", "Ctrl+Z", ed.undo), ("重做", "Ctrl+Y", ed.redo),
-            ("剪切", "Ctrl+X", ed.cut), ("复制", "Ctrl+C", ed.copy),
-            ("粘贴", "Ctrl+V", ed.paste), ("全选", "Ctrl+A", ed.selectAll),
-        ]:
-            # Let Qt route standard shortcuts to the focused control (including find fields).
-            menu.addAction(title + "\t" + key, lambda checked=False, fn=func: self._edit_menu(fn))
+        self.edit_shortcuts = EditShortcuts(self, command)
         menu.addSeparator()
         command("查找", "Ctrl+F", self.open_find)
         command("替换", "Ctrl+H", partial(self.open_find, True))
+        command("搜索知识库", "Ctrl+Shift+F", lambda: self.workspace.action("search"))
         menu = self.menus.addMenu("段落")
         for n in range(7):
             command(f"{n} 级标题" if n else "正文", f"Ctrl+{n}",
@@ -185,24 +218,36 @@ class Window(QMainWindow):
         command("放大", "Ctrl+=", partial(self.zoom, 1)).setShortcuts(["Ctrl+=", "Ctrl++"])
         command("缩小", "Ctrl+-", partial(self.zoom, -1))
         command("默认字号", None, partial(self.zoom, 0))
+        menu.addSeparator()
+        command("知识库页面", None, lambda: self.workspace.show(2))
+        command("刷新知识库", "F5", lambda: self.workspace.action("refresh"))
+        menu = self.menus.addMenu("版本")
+        command("版本管理", "Ctrl+Shift+G", lambda: self.workspace.show(3))
+        command("当前文稿的修改…", None, lambda: self.workspace.action("diff", self.doc.path))
+        command("当前文稿的历史…", None, lambda: self.workspace.action("history", self.doc.path))
+        command("仓库历史…", None, lambda: self.workspace.git.history())
+        menu.addSeparator()
+        command("提交修改…", None, lambda: self.workspace.git_command("commit"))
+        command("拉取", None, lambda: self.workspace.git_command("pull"))
+        command("推送", "Ctrl+Shift+P", lambda: self.workspace.git_command("push"))
+        command("同步", None, lambda: self.workspace.git_command("sync"))
+        menu.addSeparator()
+        command("初始化仓库…", None, lambda: self.workspace.git_command("init_repo"))
+        command("克隆仓库…", None, lambda: self.workspace.action("clone"))
+        menu = self.menus.addMenu("设置")
+        command("Git 设置…", None, lambda: self.workspace.git_command("configure"))
+        if sys.platform == "win32":
+            from association_dialog import AssociationDialog
+            command(".md 文件关联…", None, lambda: AssociationDialog(self).exec())
         menu = self.menus.addMenu("帮助")
         command("使用指南", "F1", self.guide)
-        command("关于墨页", None, lambda: QMessageBox.about(
-            self, "关于墨页", "墨页  1.0\n\n本地 Markdown 编辑器\n使用 Python、PySide6、markdown-it-py 和 Pygments 构建。"))
-
-    def _edit_menu(self, func):
-        if self.editor.tables.current and func.__name__ in ("copy", "cut", "paste", "selectAll"):
-            getattr(self.editor.tables.current.cell, func.__name__)()
-        elif self.mode == 2:
-            if func.__name__ in ("copy", "selectAll"):
-                getattr(self.reader, func.__name__)()
-        else:
-            func()
+        command("关于墨页", None, lambda: AboutDialog(self).exec())
 
     def open_find(self, replace=False):
         self.editor.tables.to_source()
         if self.mode == 2:
             self.set_mode(0)
+        self.editor.unfold()
         self.find.open_search(replace)
 
     def position_changed(self):
@@ -224,15 +269,21 @@ class Window(QMainWindow):
         characters = len(re.findall(r"[^\W_]", text))
         self.count.setText(f"{characters:,} 字")
         headings = []
+        toc_rows = set()
         tokens = self.markdown_parser.parse(text)
         for i, token in enumerate(tokens):
             if token.type == "heading_open":
                 label = "".join(t.content for t in tokens[i+1].children).strip()
                 headings.append((token.map[0], int(token.tag[1]), label or "未命名标题"))
+            elif token.type == "moye_toc" and token.level == 0:
+                toc_rows.add(token.map[0])
+        self.editor.set_tocs(toc_rows, headings)
         if headings != self.headings:
             self.headings = headings
             self.sidebar.headings(headings)
         self.position_changed()
+        if hasattr(self, "tools"):
+            self.tools.margin.update()
 
     def navigate(self, index):
         if 0 <= index < len(self.headings):
@@ -244,14 +295,20 @@ class Window(QMainWindow):
     def _layout_state(self):
         self.sidebar.setVisible(self.sidebar_on and not self.focus_mode)
         self.header.setVisible(not self.focus_mode)
+        self.tabstrip.setVisible(not self.focus_mode)
+        self.breadcrumbs.setVisible(not self.focus_mode and self.crumbs.count() > 0)
         self.footer.setVisible(not self.focus_mode)
         QTimer.singleShot(0, self._resize_paper)
 
     def _resize_paper(self):
         width = self.pages.width()
-        gap = max(22, min(66, width // 14), (width - 790) // 2)
+        gap = max(27, min(66, width // 14), (width - self.settings.value("paperWidth", 790, type=int)) // 2)
+        width = self.header.width()
+        menu_width = self.menus.sizeHint().width()
+        self.menus.setVisible(width >= menu_width + 280)
+        self.compact_menu.setVisible(width < menu_width + 280)
         for button in self.mode_buttons:
-            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly if width < 735 else
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly if width < menu_width + 410 else
                                       Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         for widget in (self.reader, self.editor):
             widget.setViewportMargins(gap, 32 if self.height() >= 650 else 18, gap - 8, 16)
@@ -299,6 +356,8 @@ class Window(QMainWindow):
         for button in self.findChildren(QToolButton):
             recolor(button, self.dark)
         self.refresh_page()
+        if hasattr(self, "tabs"):
+            self.tabs.style()
 
     def zoom(self, step):
         self.size_px = max(12, min(32, self.size_px + step)) if step else 17
@@ -307,6 +366,8 @@ class Window(QMainWindow):
     def refresh_page(self):
         self.scale.setText(f"{round(self.size_px/17*100)}%")
         self.editor.apply_style(self.size_px, self.dark, self.mode == 1)
+        if hasattr(self, "tabs"):
+            self.tabs.queue_preview()
         if self.mode == 2:
             scroll = self.reader.verticalScrollBar()
             ratio = scroll.value() / max(1, scroll.maximum())
