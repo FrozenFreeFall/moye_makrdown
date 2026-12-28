@@ -391,6 +391,7 @@ class Editor(SourceEdit):
         return menu
 
     def contextMenuEvent(self, event):
+        html = getattr(self.window(), "html_menu", None)
         if (event.reason() == QContextMenuEvent.Reason.Mouse and not self.isReadOnly()
                 and not self.highlighter.source):
             for image, grip, block, line in self._pictures:
@@ -400,6 +401,8 @@ class Editor(SourceEdit):
                 menu.addSeparator()
                 resize = menu.addAction("设置图片显示宽度…")
                 reset = menu.addAction("恢复图片默认大小")
+                if html:
+                    menu.addMenu(html)
                 action = menu.exec(event.globalPos())
                 menu.deleteLater()
                 if action == resize:
@@ -412,12 +415,18 @@ class Editor(SourceEdit):
                 return
         cursor = (self.textCursor() if event.reason() == QContextMenuEvent.Reason.Keyboard
                   else self.cursorForPosition(event.pos()))
-        if self.isReadOnly() or not in_fence(cursor.block()):
+        code = in_fence(cursor.block())
+        if self.isReadOnly() or not (code or html):
             return super().contextMenuEvent(event)
         menu = self.createStandardContextMenu(event.pos())
         menu.addSeparator()
-        menu.addAction("复制代码", lambda: self.copy_code(cursor.block()))
-        self.add_language_menu(menu, cursor.block())
+        if code:
+            menu.addAction("复制代码", lambda: self.copy_code(cursor.block()))
+            self.add_language_menu(menu, cursor.block())
+        else:
+            if not self.textCursor().hasSelection():
+                self.setTextCursor(cursor)
+            menu.addMenu(html)
         menu.exec(event.globalPos())
         menu.deleteLater()
 

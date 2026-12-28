@@ -63,7 +63,7 @@ def _menu_commands(win):
             yield Command(group, name, tuple(k.toString() for k in action.shortcuts()), action)
 
     for category in win.menus.actions():
-        if category.menu():
+        if category.menu() and not category.property("menuOnly"):
             yield from visit(category.menu(), category.text())
 
 

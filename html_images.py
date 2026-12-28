@@ -199,6 +199,9 @@ class ImageStore(QObject):
                 reply.abort()
 
         def done():
+            timer.stop()
+            if not isValid(self):
+                return  # The image dialog or tab was closed during the download.
             consume()
             ok = (reply.error() == QNetworkReply.NoError and data.size() <= _DOWNLOAD
                   and reply.attribute(QNetworkRequest.HttpStatusCodeAttribute) == 200)

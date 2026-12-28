@@ -402,10 +402,13 @@ class TableController(QObject):
             action = menu.addAction(title + ("\t"+key if key else ""))
             action.setData(cmd)
             action.setEnabled(not disabled.get(cmd))
+        if html := getattr(self.editor.window(), "html_menu", None):
+            menu.addSeparator()
+            menu.addMenu(html)
         if point == g.tools.more_button.mapToGlobal(QPoint(0, g.tools.more_button.height())):
             point = point - QPoint(menu.sizeHint().width()-g.tools.more_button.width(), 0)
         action = menu.exec(point)
-        if action:
+        if action and action.data():
             self.command(action.data())
         menu.deleteLater()
 

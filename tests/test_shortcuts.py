@@ -107,7 +107,9 @@ class ShortcutTests(unittest.TestCase):
     def test_menu_groups_and_search(self):
         d = self.dialog
         self.assertEqual([d.tree.headerItem().text(i) for i in range(2)], ["功能名称", "快捷键"])
-        self.assertEqual(list(d.groups)[:-1], [a.text() for a in self.win.menus.actions()])
+        self.assertEqual(list(d.groups)[:-1], [a.text() for a in self.win.menus.actions()
+                                               if a.text() != "HTML"])
+        self.assertNotIn("HTML", d.groups)
         self.assertEqual(len({c.setting for c in d.items}), len(d.items))
         self.assertEqual(d.items[self.command("数学公式")].text(1), "未设置")
         self.assertEqual(d.items[self.command("撤销")].text(1), "Ctrl+Z")

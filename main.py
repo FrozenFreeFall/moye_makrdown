@@ -20,6 +20,7 @@ from workspace import Workspace
 from documents import Tabs
 from snapshots import History
 from desk_tools import DeskTools
+from html_menu import HtmlMenu
 from shortcuts import ShortcutMap
 import git_extra
 import publish
@@ -63,9 +64,10 @@ class AppWindow(Window):
         self.knowledge = knowledge.install(self)
         self.publishing = publish.install(self)
         self.tools = DeskTools(self)
+        self.html_menu = HtmlMenu(self)
         # Keep file, authoring and library commands next to one another.
         actions = {a.text(): a for a in self.menus.actions()}
-        for key in ("文件", "编辑", "段落", "格式", "视图", "知识", "版本", "导出", "设置", "帮助"):
+        for key in ("文件", "编辑", "段落", "格式", "HTML", "视图", "知识", "版本", "导出", "设置", "帮助"):
             self.menus.addAction(actions[key])
         compact = self.compact_menu.menu()
         compact.clear()

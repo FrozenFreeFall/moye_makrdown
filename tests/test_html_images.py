@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtCore import QByteArray, QObject, Qt, QUrl, Signal
+from PySide6.QtCore import QByteArray, QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QImage, QTextDocument
 from PySide6.QtNetwork import QHostAddress, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import QApplication
@@ -171,6 +171,7 @@ class HtmlImageTests(unittest.TestCase):
             response.readyRead.emit()
             if not response.aborted:
                 response.finished.emit()
+            self.assertFalse(response.findChild(QTimer).isActive())
             return request
 
     def test_network_image_is_inert_until_clicked_and_embedded_after_load(self):

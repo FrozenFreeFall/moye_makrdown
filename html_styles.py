@@ -162,7 +162,8 @@ def _property(name, raw):
         return _border(border[1], value)
 
 
-def _styles(raw):
+def parse_style(raw: str) -> dict[str, str]:
+    """Return safe declarations in cascade order for rendering and editing."""
     result = {}
     if not raw or len(raw) > 4096:
         return result
@@ -185,7 +186,7 @@ def _serialize(styles):
 
 def safe_style(raw: str) -> str:
     """Rebuild declarations from recognized value grammars, never pass through CSS."""
-    return _serialize(_styles(raw))
+    return _serialize(parse_style(raw))
 
 
 def _qt_length(value, size):
@@ -223,7 +224,7 @@ def styled_attrs(tag: str, attrs: dict[str, str], *, qt: bool, size: int) -> dic
     tag = tag.lower()
     attrs = {k.lower(): v.strip() for k, v in attrs.items() if v and len(v) <= 4096}
     out = {}
-    styles = _styles(attrs.get("style", ""))
+    styles = parse_style(attrs.get("style", ""))
     if title := attrs.get("title"):
         title = " ".join(title.split())[:1024]
         # QToolTip can interpret a decoded title as a second rich-text document.
