@@ -9,6 +9,7 @@ from zipfile import ZipFile
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from pygments.token import Keyword
 from PySide6.QtCore import QTimer
+from PySide6.QtGui import QFontMetricsF
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from code_syntax import COLORS, language_label
@@ -66,6 +67,45 @@ class CodeThemeTests(unittest.TestCase):
         keyword = reader.document().find("fun")
         self.assertFalse(keyword.isNull())
         self.assertEqual(keyword.charFormat().foreground().color().name(), theme.colors[Keyword])
+
+    def test_line_number_menus_stay_in_sync_with_reader_and_split_preview(self):
+        w = self.win
+        self.assertEqual(w.tools.numbers.isChecked(), w.reader.numbers)
+        w.tabs.preview()
+        w.tools.numbers.setChecked(True)
+        self.assertTrue(w.publishing.number_action.isChecked())
+        self.assertIn("1  fun", w.tabs.reader.toPlainText())
+        w.set_mode(2)
+        self.assertIn("1  fun", w.reader.toPlainText())
+        w.publishing.number_action.setChecked(False)
+        self.assertFalse(w.tools.numbers.isChecked())
+        self.assertNotIn("1  fun", w.reader.toPlainText())
+        self.assertNotIn("1  fun", w.tabs.reader.toPlainText())
+        self.assertFalse(w.dirty)
+        w.settings.setValue("codeNumbers", True)
+        restored = self.window()
+        self.assertFalse(restored.tools.numbers.isChecked())
+        restored.settings.remove("output/numbers")
+        legacy = self.window()
+        self.assertTrue(legacy.reader.numbers)
+        self.assertTrue(legacy.tools.numbers.isChecked())
+
+    def test_line_numbers_fit_at_maximum_zoom_in_a_narrow_pane(self):
+        w = self.win
+        w.tabs.preview()
+        w.zoom(20)
+        w.tools.numbers.setChecked(True)
+        self.app.processEvents()
+        initial = w.editor.viewport().x()
+        w.editor.load("~~~\n" + "line\n" * 1000 + "~~~")
+        self.app.processEvents()
+        font = w.editor.highlighter.code_text.font()
+        required = QFontMetricsF(font).horizontalAdvance("1000  ") + 12
+        self.assertGreaterEqual(w.tools.margin.width(), required)
+        self.assertGreaterEqual(w.tools.margin.x(), 0)
+        w.tools.numbers.setChecked(False)
+        self.app.processEvents()
+        self.assertLessEqual(w.editor.viewport().x(), initial)
 
     def test_view_menu_applies_across_windows_and_persists(self):
         w = self.win

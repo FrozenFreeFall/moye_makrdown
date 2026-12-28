@@ -143,7 +143,9 @@ class Publishing:
         menu.addSeparator()
         self.number_action = menu.addAction("阅读与预览显示代码行号")
         self.number_action.setCheckable(True)
-        self.number_action.setChecked(win.settings.value("output/numbers", False, type=bool))
+        # Prefer the reader setting, falling back to an existing editor preference.
+        legacy = win.settings.value("codeNumbers", False, type=bool)
+        self.number_action.setChecked(win.settings.value("output/numbers", legacy, type=bool))
         self.numbers(self.number_action.isChecked(), refresh=False)
         self.number_action.toggled.connect(self.numbers)
 
@@ -152,6 +154,9 @@ class Publishing:
         return THEMES[self.theme] + "\n" + self.extra
 
     def numbers(self, enabled, refresh=True):
+        if self.number_action.isChecked() != enabled:
+            self.number_action.setChecked(enabled)
+            return
         self.win.reader.numbers = enabled
         if hasattr(self.win, "tabs"):
             self.win.tabs.reader.numbers = enabled

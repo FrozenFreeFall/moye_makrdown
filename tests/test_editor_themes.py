@@ -1,18 +1,20 @@
 """Test palette changes on live QTextDocuments, including fractional display scales."""
 import os
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from pygments.token import Keyword, Name, String
-from PySide6.QtGui import QAction, QImage, QPainter, QTextCursor
+from PySide6.QtGui import QAction, QFontMetricsF, QImage, QPainter, QTextCursor
 from PySide6.QtWidgets import QApplication
 
 from code_themes import THEMES, resolve_theme
 from editor import Editor
 from gutter import Margin
 from highlight import units
+from render import Reader
 
 
 TEXT = """正文
@@ -126,13 +128,18 @@ class EditorThemeTests(unittest.TestCase):
         self.assertEqual(ed.markdown(), text)
         self.assertFalse(doc.isModified())
 
-    def test_margin_colors_and_numbering_after_edits(self):
+    def make_margin(self):
         ed = self.ed
         action = QAction(ed)
         action.setCheckable(True)
         action.setChecked(True)
         margin = Margin(SimpleNamespace(ed=ed, w=SimpleNamespace(headings=[]), numbers=action))
         ed.show()
+        return margin
+
+    def test_margin_colors_and_numbering_after_edits(self):
+        ed = self.ed
+        margin = self.make_margin()
         for source, key in ((False, "github-dark"), (True, "github-light")):
             theme = THEMES[key]
             ed.apply_style(17, not theme.dark, source, theme)
@@ -143,8 +150,60 @@ class EditorThemeTests(unittest.TestCase):
             colors = {image.pixelColor(x, round(y * image.devicePixelRatio())).name()
                       for x in range(image.width())}
             self.assertIn(theme.background, colors)
-            self.assertIn(theme.border, colors)
-        self.assertEqual([ed.highlighter.code_number(n) for n in (2, 3, 4, 7)], [1, 2, 3, 1])
+            self.assertNotIn(theme.border, colors)
+        self.assertEqual([ed.highlighter.code_number(n) for n in range(9)], [0, 0, 1, 2, 3, 0, 0, 1, 0])
         ed.moveCursor(QTextCursor.Start)
         ed.insertPlainText("开头\n")
         self.assertEqual([ed.highlighter.code_number(n) for n in (3, 4, 5, 8)], [1, 2, 3, 1])
+
+    def test_wrapped_line_number_matches_reader_font_spacing_and_baseline(self):
+        ed = self.ed
+        ed.setViewportMargins(120, 0, 0, 0)
+        margin = self.make_margin()
+        reader = Reader()
+        self.addCleanup(reader.deleteLater)
+        reader.numbers = True
+        source = "~~~text\n" + "word " * 32 + "\nline" * 9 + "\n~~~"
+        ed.load(source)
+        ed.setTextCursor(QTextCursor(ed.document().findBlockByNumber(1)))
+        for size, key in ((17, "monokai"), (26, "github-light")):
+            theme = THEMES[key]
+            reader.display(source, Path.cwd(), False, size, code_theme=theme)
+            ed.apply_style(size, False, False, theme)
+            self.app.processEvents()
+            first = ed.document().findBlockByNumber(1)
+            self.assertGreater(first.layout().lineCount(), 1)
+            font = reader.document().find("1  word").charFormat().font()
+            span = first.layout().formats()[0]
+            self.assertEqual(span.format.font().pixelSize(), font.pixelSize())
+            self.assertEqual(span.format.font().families(), font.families())
+            metrics = QFontMetricsF(font)
+            rect = ed.document().documentLayout().blockBoundingRect(first)
+            line = first.layout().lineAt(0)
+            baseline = rect.top() + line.y() + line.ascent() - ed.verticalScrollBar().value()
+            image = margin.grab().toImage()
+            scale = image.devicePixelRatio()
+            # Inspect the units column and its trailing gap, including the continuation.
+            left = round(image.width() - scale * metrics.horizontalAdvance("1  "))
+            points = [(x / scale, y / scale) for x in range(left, image.width())
+                      for y in range(round(scale * (baseline - line.ascent())), round(scale * (baseline + line.height())))
+                      if image.pixelColor(x, y).name() != theme.background]
+            self.assertTrue(points)
+            ink = metrics.tightBoundingRect("1")
+            self.assertAlmostEqual(min(x for x, _ in points),
+                                   margin.width() - metrics.horizontalAdvance("1  ") + ink.left(), delta=2)
+            self.assertAlmostEqual(min(y for _, y in points), baseline + ink.top(), delta=2)
+            self.assertLessEqual(max(y for _, y in points), baseline + 2)
+            self.assertEqual(ed.markdown(), source)
+            self.assertFalse(ed.document().isUndoAvailable())
+
+    def test_empty_and_unclosed_fence_match_reader(self):
+        source = "~~~kt\n~~~\n\n~~~kt\nfirst\n\nthird\n"
+        self.ed.load(source)
+        reader = Reader()
+        self.addCleanup(reader.deleteLater)
+        reader.numbers = True
+        reader.display(source, Path.cwd(), False, 17)
+        self.assertEqual(reader.toPlainText().count("1  "), 1)
+        self.assertEqual([self.ed.highlighter.code_number(n) for n in range(8)],
+                         [0, 0, 0, 0, 1, 2, 3, 0])

@@ -7,7 +7,7 @@ from math import ceil
 
 from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextBlockUserData, QTextCharFormat
 
-from code_syntax import MAX_CODE_CHARS, code_tokens, language_name
+from code_syntax import CODE_FAMILIES, MAX_CODE_CHARS, code_font_size, code_tokens, language_name
 from code_themes import resolve_theme
 from html_preview import HtmlPreviews, find_html, spacer_pixels
 from math_preview import find_formulas
@@ -219,7 +219,8 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         self.thumbnail = lru_cache(maxsize=4)(
             lambda src: local_image(src, self.base, MARKDOWN_IMAGE_LIMIT))
         self._fences = {}
-        self._openings = []
+        self._code_ranges = []
+        self.max_code_lines = 0
         self.formulas = {}
         self.tocs = {}
         self.table_pixels = {}
@@ -259,7 +260,8 @@ class MarkdownHighlighter(QSyntaxHighlighter):
                     if block.isValid():
                         self.rehighlightBlock(block)
         fences = {}
-        self._openings = []
+        self._code_ranges = []
+        self.max_code_lines = 0
         if "```" in text or "~~~" in text:
             lines = text.split("\n")
             state = 0
@@ -271,21 +273,31 @@ class MarkdownHighlighter(QSyntaxHighlighter):
                     continue
                 previous, state = state, next_state(line, state)
                 if not previous and state:
-                    self._openings.append(n)
                     start = n + 1
                     language = language_name(match[2])
                 elif previous and not state:
                     self._format_fence(fences, lines, start, n, language)
             if state:
-                self._format_fence(fences, lines, start, len(lines), language)
+                # A final newline creates an extra Qt paragraph, not a line of code.
+                end = len(lines) - int(not lines[-1])
+                self._format_fence(fences, lines, start, end, language)
         self._fences = fences
 
+    def code_position(self, row):
+        """Return the local line number and block length, including width on delimiters."""
+        i = bisect_right(self._code_ranges, row, key=lambda span: span[0])
+        if not i:
+            return 0, 0
+        opening, count = self._code_ranges[i - 1]
+        number = row - opening
+        return (number if number <= count else 0), count
+
     def code_number(self, row):
-        """Look up a code row without walking back to its opening on every repaint."""
-        i = bisect_right(self._openings, row)
-        return row - self._openings[i - 1] if i else 0
+        return self.code_position(row)[0]
 
     def _format_fence(self, fences, lines, start, end, language):
+        self._code_ranges.append((start - 1, end - start))
+        self.max_code_lines = max(self.max_code_lines, end - start)
         code = "\n".join(lines[start:end])
         rows = {}
         if language and len(code) <= MAX_CODE_CHARS:
@@ -323,11 +335,19 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         self.dark = dark
         theme = self.code_theme = code_theme or resolve_theme("default", dark)
         # The document stores token kinds. A palette change only replaces formats.
-        self.code_text = font_format(size - 1, theme.foreground, mono=True)
+        font = QFont()
+        font.setFamilies(CODE_FAMILIES)
+        font.setPixelSize(code_font_size(size))
+        self.code_text = QTextCharFormat()
+        self.code_text.setFont(font)
+        self.code_text.setForeground(QColor(theme.foreground))
         self.code_label = font_format(size - 2, theme.accent, True, True)
         self.code_marker = font_format(size, theme.muted, mono=True)
-        self.code_formats = {kind: font_format(size - 1, color, mono=True)
-                             for kind, color in theme.colors.items()}
+        self.code_formats = {}
+        for kind, color in theme.colors.items():
+            fmt = QTextCharFormat(self.code_text)
+            fmt.setForeground(QColor(color))
+            self.code_formats[kind] = fmt
         self.ink = "#dce3e4" if dark else "#303a3c"
         self.heading = "#eff6f4" if dark else "#1a292b"
         self.accent = "#75cfba" if dark else "#16786c"

@@ -21,7 +21,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QApplication, QFrame, QTextBrowser, QToolTip
 from shiboken6 import isValid
 
-from code_syntax import code_tokens, language_label
+from code_syntax import CODE_FAMILIES, CODE_PADDING, code_font_size, code_tokens, language_label, number_prefix
 from html_context import HtmlContext, mail_url, web_url
 from html_markup import install as install_html
 from code_themes import CodeTheme, resolve_theme
@@ -223,7 +223,7 @@ class _Renderer(RendererHTML):
         if not env["qt"]:
             return html
         html = html.replace("\n</code>", "</code>")
-        table = '<table width="100%" cellspacing="0" cellpadding="12">'
+        table = f'<table width="100%" cellspacing="0" cellpadding="{CODE_PADDING}">'
         if (snippets := env.get("snippets")) is not None:
             # Keep the reader controls out of exports and the clipboard.
             theme = env["code_theme"]
@@ -235,12 +235,11 @@ class _Renderer(RendererHTML):
                 label = label[:31] + "…"
             table += (f'<tr><td class="code-head">{escape(label)}</td>'
                       f'<td class="code-head" align="right"><a href="moye-copy:{idx}">复制代码</a></td></tr>')
-            if env["numbers"]:
+            if env["numbers"] and code:
                 lines = code.count("\n") + int(not code.endswith("\n"))
-                width = len(str(lines))
                 number = iter(range(1, lines + 1))
                 html = re.sub(r'(<code(?: [^>]*)?>|\n)(?!</pre>|$)', lambda m:
-                    m[0] + f'<span style="color:{theme.muted}">{next(number):>{width}}  </span>',
+                    m[0] + f'<span style="color:{theme.muted}">{number_prefix(next(number), lines)}</span>',
                     html, count=lines)
             table += '<tr><td class="code" colspan="2">'
         else:
@@ -302,7 +301,7 @@ a,.check {{ color:{accent}; }}
 .task-list-item {{ list-style-type:none; }}
 input {{ accent-color:{accent}; }}
 .missing {{ color:{accent}; font-style:italic; }}
-code,pre {{ font-family:Consolas,monospace; font-size:{max(12,size-1)}px; }}
+code,pre {{ font-family:{','.join(CODE_FAMILIES)}; font-size:{code_font_size(size)}px; }}
 code {{ color:{accent}; background-color:{panel}; padding:2px 4px; border-radius:4px; }}
 pre,pre code {{ color:{theme.foreground}; background-color:{theme.background}; }}
 pre {{ padding:16px; margin:16px 0; line-height:150%; white-space:pre-wrap; border-radius:8px; }}
@@ -310,7 +309,7 @@ pre code {{ padding:0; }}
 table {{ width:100%; border-collapse:collapse; margin:14px 0; }}
 th,td {{ border:1px solid {line}; padding:7px 12px; line-height:140%; vertical-align:middle; }}
 th {{ background-color:{panel}; font-weight:bold; text-align:left; }}
-td.code,td.code-head {{ border:0; padding:12px; background-color:{theme.background}; }}
+td.code,td.code-head {{ border:0; padding:{CODE_PADDING}px; background-color:{theme.background}; }}
 td.code-head {{ border-bottom:1px solid {theme.border}; padding:7px 12px;
     color:{theme.muted}; font-size:{max(12,size-3)}px; }}
 td.code-head a {{ color:{theme.accent}; text-decoration:none; }}

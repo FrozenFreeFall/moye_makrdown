@@ -1,10 +1,17 @@
 """Margin controls for paragraph moves, code line numbers and heading folds."""
-from PySide6.QtCore import QEvent, QPoint, Qt
-from PySide6.QtGui import QColor, QPainter
+from math import ceil
+
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, Signal
+from PySide6.QtGui import QColor, QFontMetricsF, QPainter
 from PySide6.QtWidgets import QWidget, QFrame
+
+from code_syntax import CODE_PADDING, number_prefix
 
 
 class Margin(QWidget):
+    widthChanged = Signal()
+    CONTROL_WIDTH = 42
+
     def __init__(self, owner):
         self.owner, self.ed = owner, owner.ed
         super().__init__(self.ed)
@@ -19,8 +26,23 @@ class Margin(QWidget):
         self.ed.viewport().installEventFilter(self)
         self.ed.verticalScrollBar().valueChanged.connect(self.update)
         self.ed.cursorPositionChanged.connect(self.update)
-        self.ed.textChanged.connect(self.update)
+        self.number_width = 0
+        self.ed.textChanged.connect(self.refresh)
+        owner.numbers.toggled.connect(self.refresh)
+        self.refresh()
+
+    def refresh(self):
+        hl = self.ed.highlighter
+        count = hl.max_code_lines if self.owner.numbers.isChecked() else 0
+        width = 0
+        if count:
+            metrics = QFontMetricsF(hl.code_text.font())
+            width = CODE_PADDING + ceil(metrics.horizontalAdvance(number_prefix(count, count)))
+        if width != self.number_width:
+            self.number_width = width
+            self.widthChanged.emit()
         self.place()
+        self.update()
 
     def eventFilter(self, watched, event):
         if event.type() in (QEvent.Move, QEvent.Resize, QEvent.Show):
@@ -29,7 +51,7 @@ class Margin(QWidget):
 
     def place(self):
         viewport = self.ed.viewport()
-        width = min(42, viewport.x())
+        width = min(max(self.CONTROL_WIDTH, self.number_width), viewport.x())
         self.setGeometry(viewport.x()-width, viewport.y(), width, viewport.height())
         self.raise_()
 
@@ -38,39 +60,47 @@ class Margin(QWidget):
         editor = self.ed
         current = editor.textCursor().blockNumber()
         headings = {n: i for i, (n, _, _) in enumerate(self.owner.w.headings)}
-        theme = editor.highlighter.code_theme
+        hl = editor.highlighter
+        theme = hl.code_theme
         numbers = self.owner.numbers.isChecked()
+        code_font = hl.code_text.font()
+        metrics = QFontMetricsF(code_font)
+        controls = min(self.CONTROL_WIDTH, self.width())
         with QPainter(self) as p:
             p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
             font = p.font()
             font.setPixelSize(12)
-            p.setFont(font)
             for block, rect, band in editor.visible_blocks(self.width()):
                 row = block.blockNumber()
-                y = int(rect.top()) + min(20, max(10, int(rect.height()/2)))
                 if band:
-                    if not numbers:
-                        band.setLeft(max(0, self.width() - 6))
+                    number, count = hl.code_position(row) if numbers else (0, 0)
+                    prefix = number_prefix(number, count) if count else ""
+                    x = self.width() - metrics.horizontalAdvance(prefix)
+                    band.setLeft(max(0, int(x) - CODE_PADDING))
                     p.fillRect(band, QColor(theme.background))
-                    if numbers:
-                        p.fillRect(self.width() - 6, band.top(), 1, band.height(), QColor(theme.border))
-                    if not numbers or block.userState() <= 0:
-                        continue
-                    if number := editor.highlighter.code_number(row):
-                        p.setPen(QColor(theme.accent if row in (self.hover, current) else theme.muted))
-                        p.drawText(0, y-10, self.width()-7, 20, Qt.AlignCenter, str(number))
+                    if number and block.layout().lineCount():
+                        # Only the first visual line of a wrapped paragraph gets a number.
+                        line = block.layout().lineAt(0)
+                        baseline = rect.top() + line.y() + line.ascent()
+                        p.setFont(code_font)
+                        p.setPen(QColor(theme.muted))
+                        p.drawText(QPointF(x, baseline), prefix)
                     continue
+                y = int(rect.top()) + min(20, max(10, int(rect.height()/2)))
                 if row in headings and block.next().isValid():
                     marker, op = ("⌄" if block.next().isVisible() else "›"), "fold"
                 elif row in (self.hover, current) and block.text().strip():
                     marker, op = "⠿", "move"
                 else:
                     continue
-                p.setPen(QColor(editor.highlighter.accent if self.hover == row else editor.highlighter.muted))
-                p.drawText(0, y-10, self.width()-3, 20, Qt.AlignCenter, marker)
+                p.setFont(font)
+                p.setPen(QColor(hl.accent if self.hover == row else hl.muted))
+                p.drawText(self.width()-controls, y-10, controls-3, 20, Qt.AlignCenter, marker)
                 self.actions.append((y, row, op))
 
     def hit(self, event):
+        if event.position().x() < self.width() - self.CONTROL_WIDTH:
+            return None
         return next(((row, op) for y, row, op in self.actions if abs(event.position().y()-y) <= 10), None)
 
     def leaveEvent(self, event):

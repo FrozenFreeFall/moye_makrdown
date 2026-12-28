@@ -6,6 +6,19 @@ from pygments.token import Comment, Keyword, Name, Number, Operator, String
 from pygments.util import ClassNotFound
 
 
+CODE_FAMILIES = ("Consolas", "monospace")
+CODE_PADDING = 12
+
+
+def code_font_size(size):
+    return max(12, size - 1)
+
+
+def number_prefix(number, total):
+    """Right-align within this code block, leaving two spaces before the text."""
+    return f"{number:>{len(str(total))}}  "
+
+
 CODE_LANGUAGES = (
     ("Java", "java"), ("Kotlin", "kotlin"), ("XML", "xml"), ("纯文本", ""),
     ("Python", "python"), ("JavaScript", "javascript"), ("TypeScript", "typescript"),

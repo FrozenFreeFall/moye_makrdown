@@ -290,7 +290,7 @@ class Window(QMainWindow):
             self.sidebar.headings(headings)
         self.position_changed()
         if hasattr(self, "tools"):
-            self.tools.margin.update()
+            self.tools.margin.refresh()
 
     def navigate(self, index):
         if 0 <= index < len(self.headings):
@@ -317,8 +317,10 @@ class Window(QMainWindow):
         for button in self.mode_buttons:
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly if width < menu_width + 410 else
                                       Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        for widget in (self.reader, self.editor):
-            widget.setViewportMargins(gap, 32 if self.height() >= 650 else 18, gap - 8, 16)
+        top = 32 if self.height() >= 650 else 18
+        numbers = self.tools.margin.number_width if hasattr(self, "tools") else 0
+        self.reader.setViewportMargins(gap, top, gap - 8, 16)
+        self.editor.setViewportMargins(max(gap, numbers), top, gap - 8, 16)
         if hasattr(self, "doc"):
             self.update_label()
 
@@ -394,6 +396,8 @@ class Window(QMainWindow):
     def refresh_page(self):
         self.scale.setText(f"{round(self.size_px/17*100)}%")
         self.editor.apply_style(self.size_px, self.dark, self.mode == 1, code_theme=self.code_theme)
+        if hasattr(self, "tools"):
+            self.tools.margin.refresh()
         if hasattr(self, "tabs"):
             self.tabs.refresh_styles()
         if self.mode == 2:
