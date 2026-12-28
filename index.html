@@ -148,7 +148,7 @@
     [data-theme="dark"] .frame { background: #ffffff1a; border-color: var(--line) }
     /* Match the height of the widest screenshot so the controls stay in place. */
     .frame img {
-      width: auto; height: auto; height: calc((100cqw - 2 * var(--rim)) * 932 / 1536);
+      width: auto; height: auto; height: calc((100cqw - 2 * var(--rim)) * 880 / 1440);
       border-radius: 13px; outline: 1px solid #152f2521;
     }
     .zoom-icon {
@@ -162,15 +162,21 @@
     .views [aria-pressed=true] { background: var(--soft); color: var(--jade); font-weight: 600 }
     .caption { margin: 14px auto 0; color: var(--muted); font-size: 15px; min-height: 2em }
     dialog { border: 0; padding: 0; background: transparent; overflow: visible;
-      max-width: 96vw; max-height: none; margin: auto }
-    dialog::backdrop { background: #081711da; backdrop-filter: blur(6px) }
+      width: 96vw; max-width: 1540px; max-height: none; margin: auto }
+    dialog::backdrop { background: #081711e6; backdrop-filter: blur(6px) }
     html:has(dialog[open]) { overflow: hidden }
-    .pan { max-width: 96vw; max-height: min(83dvh, 100dvh - 96px); overflow: auto; overscroll-behavior: contain; border-radius: 9px }
-    dialog img { max-width: 96vw; max-height: min(83dvh, 100dvh - 96px) }
-    .pan-hint { display: none; position: absolute; width: 100%; text-align: center; color: white;
-      font-size: 13px; top: calc(100% + 8px) }
-    dialog .icon-button { position: absolute; right: 0; bottom: calc(100% + 6px);
-      background: #112721b3; color: white; width: 36px; height: 36px }
+    .pan {
+      display: grid; justify-items: safe center; max-height: calc(100dvh - 132px);
+      overflow: auto; overscroll-behavior: contain; border-radius: 8px;
+    }
+    dialog img { max-height: calc(100dvh - 132px); border-radius: 8px }
+    .pan-hint { display: none; text-align: center; color: white; margin: 8px 0 0; font-size: 13px }
+    .viewer-tools { display: flex; align-items: center; justify-content: center; gap: 12px;
+      color: white; position: relative; margin-bottom: 10px; padding: 0 44px; min-height: 40px }
+    .viewer-tools form { position: absolute; right: 0 }
+    .image-name { text-align: center; font-size: 15px }
+    dialog .icon-button { flex: none; background: #ffffff1f; color: white }
+    dialog .icon-button:hover { background: #ffffff38; color: white }
 
     h2 { font: 650 clamp(32px, 3vw, 44px)/1.45 var(--serif); letter-spacing: .045em }
     .features { margin-block: 116px 108px }
@@ -179,14 +185,60 @@
       content: ""; width: 76px; height: 1px; background: linear-gradient(90deg, transparent, #6a9b8a);
     }
     .features h2::after { transform: rotate(180deg) }
-    .feature-grid {
-      display: grid; grid-template-columns: repeat(3, 1fr); gap: 54px 6%;
-      margin-top: 58px;
+    .intro { margin: 12px auto 48px; color: var(--muted); text-align: center; font-size: 15px }
+    .intro a, #nothing button { color: var(--jade); text-decoration: underline; text-underline-offset: 4px }
+    .manual { display: grid; grid-template-columns: 222px minmax(0, 1fr); gap: 6%; align-items: start }
+    .manual aside {
+      position: sticky; top: 24px; z-index: 1; max-height: calc(100dvh - 48px);
+      display: flex; flex-direction: column; padding: 5px; background: var(--paper);
     }
-    .feature-grid h3 { display: flex; align-items: center; gap: 12px; font-size: 20px; font-weight: 650 }
-    .feature-grid svg { color: var(--jade); stroke-width: 1.6 }
-    .feature-grid p, details p { margin-top: 12px; line-height: 1.95; font-size: 15.5px; color: var(--muted) }
-    .feature-grid p { text-wrap: pretty }
+    .lookup, #jump {
+      display: flex; align-items: center; gap: 8px; padding: 0 12px; border: 1px solid var(--line);
+      height: 43px; flex: none; border-radius: 10px; background: var(--surface); color: var(--muted); font: inherit;
+    }
+    .lookup:focus-within { border-color: var(--jade); box-shadow: 0 0 0 3px var(--soft) }
+    .lookup input { min-width: 0; width: 100%; border: none; padding: 0; color: var(--ink); background: transparent; font: inherit; font-size: 14px; outline: none }
+    .lookup input::placeholder { color: var(--muted) }
+    .directory { margin-top: 14px; overflow: auto; position: relative; scrollbar-width: thin }
+    .directory a {
+      padding: 8px 12px; display: flex; gap: 14px; align-items: baseline; font-size: 15px;
+      border-radius: 8px; margin-bottom: 2px;
+    }
+    .directory a:hover { color: var(--jade) }
+    .directory a[aria-current] { color: var(--jade); background: var(--soft); font-weight: 650 }
+    .directory span { color: var(--muted); font: 14px Georgia, serif; font-variant-numeric: tabular-nums }
+    #jump { display: none }
+    #matches { display: block; color: var(--muted); font-size: 13px; padding-inline: 12px }
+    #nothing { padding: 12px; min-height: 50vh }
+    #nothing button { margin-left: 8px }
+    .manual [hidden], .viewer-tools [hidden], .pan-hint[hidden] { display: none }
+    .chapter { padding-bottom: 62px }
+    .chapter:last-child { padding-bottom: 0 }
+    .chapter h3 { display: flex; align-items: baseline; gap: 16px; font: 650 31px/1.5 var(--serif); letter-spacing: .025em }
+    .chapter h3 span { font: italic 27px Georgia, serif; color: var(--jade) }
+    .chapter > p { margin: 8px 0 24px; text-wrap: pretty }
+    .gallery { margin: 0 0 24px }
+    .illustration {
+      display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; width: 100%; position: relative; cursor: zoom-in;
+      background: var(--soft); border: 1px solid var(--line); border-radius: 15px;
+      aspect-ratio: 1.6; container-type: inline-size;
+    }
+    .illustration img {
+      max-width: 93%; max-height: 55cqw; border-radius: 7px; outline: 1px solid #153c3021;
+      box-shadow: 0 7px 20px #153c3014;
+    }
+    .illustration .zoom-icon { opacity: 1; bottom: 12px; right: 12px; width: 32px; height: 32px; font-size: 13px }
+    .illustration:hover .zoom-icon { background: var(--jade); color: var(--paper) }
+    .gallery .views { margin-top: 13px; display: flex; flex-wrap: wrap; gap: 3px; justify-content: center }
+    .gallery .views button { font-size: 14px; padding: 7px 13px; border-radius: 7px }
+    .gallery .views button:hover { color: var(--jade) }
+    .chapter dl { margin: 0 }
+    .chapter dl > div { display: grid; grid-template-columns: 142px minmax(0, 1fr); gap: 16px; padding: 15px 0; border-bottom: 1px solid var(--line) }
+    .chapter dt { color: var(--ink); font-weight: 600 }
+    .chapter dd, details p { line-height: 1.95; font-size: 15.5px; color: var(--muted) }
+    .chapter dd { margin: 0; overflow-wrap: anywhere; text-wrap: pretty }
+    kbd, code { font: .91em/1.4 Consolas, ui-monospace, monospace; color: var(--jade); background: var(--soft); border-radius: 4px; padding: 1px 4px }
+    kbd { color: var(--text); background: var(--surface); border: 1px solid var(--line); white-space: nowrap; font-size: .85em }
     .faq { border-top: 1px solid var(--line); padding-block: 88px 104px;
       display: grid; grid-template-columns: 1fr 2fr; gap: 40px }
     .faq .inline { color: var(--jade); margin-top: 18px }
@@ -214,7 +266,8 @@
     @media (max-width: 1080px) {
       .scenery { height: 623px; background-size: 100% 490px; mask-image: linear-gradient(transparent 22%, black 32% 85%, transparent) }
       .showcase { width: 80vw }
-      .feature-grid { gap: 40px 5% }
+      .manual { gap: 4%; grid-template-columns: 196px minmax(0, 1fr) }
+      .chapter dl > div { grid-template-columns: 128px minmax(0, 1fr) }
       .faq { grid-template-columns: 1fr 2.5fr }
       .nav-links { gap: 22px }
       .header-tools { gap: 15px }
@@ -235,10 +288,28 @@
       .nav-links a:hover { background: var(--soft) }
       .scenery { height: 554px; background-size: 100% 390px; mask-image: linear-gradient(transparent 30%, black 40% 84%, transparent) }
       .showcase { width: 90vw; margin-top: 64px }
-      dialog img { max-width: none; max-height: none; width: 960px }
+      dialog img { max-width: max(96vw, 960px); max-height: none }
+      .viewer-tools { gap: 6px; padding-inline: 39px }
+      .image-name { font-size: 13px }
+      dialog .icon-button { height: 34px; width: 34px }
       .pan-hint { display: block }
       .features { margin-block: 85px }
-      .feature-grid { grid-template-columns: repeat(2, 1fr); margin-top: 46px }
+      .manual { display: block }
+      .manual aside {
+        display: grid; grid-template-columns: 1fr 1fr; gap: 8px; overflow: visible;
+        top: 0; margin-inline: -6vw; padding: 12px 6vw;
+        border-bottom: 1px solid var(--line); margin-bottom: 25px;
+      }
+      .lookup, #jump { min-width: 0; height: 40px; padding-inline: 8px; gap: 4px; font-size: 14px }
+      .lookup input { font-size: 16px }
+      .lookup input::placeholder { font-size: 13px }
+      #jump { display: block; width: 100%; color: var(--jade) }
+      .directory { display: none }
+      #matches { grid-column: 1 / -1; padding: 0 }
+      #matches:empty { display: none }
+      .chapter { scroll-margin-top: 78px }
+      .chapter dl > div { grid-template-columns: 120px 1fr }
+      .intro { margin-bottom: 22px }
       .faq { grid-template-columns: 1fr; gap: 24px; padding-block: 68px }
       .faq-intro { display: flex; align-items: center; justify-content: space-between }
       .faq .inline { margin: 0; font-size: 14px }
@@ -277,9 +348,20 @@
       h2 { font-size: 29px }
       .features h2 { gap: 14px }
       .features h2::before, .features h2::after { width: 30px }
-      .feature-grid { grid-template-columns: 1fr; gap: 30px; margin-top: 36px }
-      .feature-grid h3 { gap: 9px; font-size: 18px }
-      .feature-grid p { padding-left: 32px; margin-top: 6px; font-size: 15px }
+      .intro { font-size: 13px; margin: 8px 12px 16px }
+      .chapter { padding-bottom: 44px }
+      .chapter h3 { gap: 10px; font-size: 24px }
+      .chapter h3 span { font-size: 21px }
+      .chapter > p { font-size: 15px; margin: 7px 0 17px }
+      .gallery { margin-bottom: 10px }
+      .gallery .views { margin-top: 10px }
+      .gallery .views button { font-size: 13px; padding: 6px 8px }
+      .illustration { border-radius: 10px }
+      .illustration .zoom-icon { width: 27px; height: 27px; right: 6px; bottom: 6px }
+      .illustration img { border-radius: 4px }
+      .chapter dl > div { display: block; padding: 13px 0 }
+      .chapter dd { font-size: 15px; margin-top: 3px }
+      .lookup svg { display: none }
       .faq { padding-block: 54px; gap: 14px }
       summary { gap: 16px; font-size: 16px; padding-block: 17px }
       details p { font-size: 15px; margin-right: 14px }
@@ -302,14 +384,10 @@
     <symbol id="book" viewBox="0 0 24 24"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1Zm0 0v14"/></symbol>
     <symbol id="edit" viewBox="0 0 24 24"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M9 15l1-4 8-8a2.12 2.12 0 0 1 3 3l-8 8-4 1ZM16 5l3 3"/></symbol>
     <symbol id="split" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="M12 4v16"/></symbol>
-    <symbol id="table" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 9v12"/></symbol>
-    <symbol id="code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
+    <symbol id="parallel-icon" viewBox="0 0 24 24"><rect x="2" y="4" width="8" height="16" rx="1.5"/><rect x="14" y="4" width="8" height="16" rx="1.5"/></symbol>
     <symbol id="expand" viewBox="0 0 24 24"><path d="M3 9V3h6M15 3h6v6m0 6v6h-6m-6 0H3v-6"/></symbol>
     <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
-    <symbol id="branch" viewBox="0 0 24 24"><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 3v12M9 18h1a8 8 0 0 0 8-8V9"/></symbol>
-    <symbol id="library" viewBox="0 0 24 24"><path d="M3 4v16M8 4v16m5-16 6-1 3 16-6 1z"/></symbol>
-    <symbol id="image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m4 20 6-6 3 3 4-6 4 5"/></symbol>
-    <symbol id="export" viewBox="0 0 24 24"><path d="M9 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4M14 3h7v7m0-7L10 14"/></symbol>
+
     <symbol id="up" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
   </svg>
   <div class="scenery" aria-hidden="true"></div>
@@ -318,7 +396,7 @@
     <nav class="nav-links" id="nav" aria-label="主导航">
       <a href="#top" aria-current="page">首页</a>
       <a href="#preview">界面预览</a>
-      <a href="#features">功能特色</a>
+      <a href="#features">功能全览</a>
       <a href="#faq">常见问题</a>
     </nav>
     <div class="header-tools">
@@ -344,8 +422,8 @@
         <a class="action primary" href="https://github.com/FrozenFreeFall/moye_makrdown/releases/latest/download/Markleaf-Windows-x64.zip">
           <svg aria-hidden="true"><use href="#win"/></svg>下载 Windows 版
         </a>
-        <a class="action secondary" href="https://github.com/FrozenFreeFall/moye_makrdown#readme">
-          <svg aria-hidden="true"><use href="#book"/></svg>使用指南
+        <a class="action secondary" href="#features">
+          <svg aria-hidden="true"><use href="#book"/></svg>功能指南
         </a>
       </div>
       <div class="meta">
@@ -357,60 +435,340 @@
 
     <figure class="showcase" id="preview" aria-label="Markleaf 界面预览">
       <button class="frame" aria-label="放大查看当前截图" aria-haspopup="dialog">
-        <img id="screen" src="docs/分屏预览.png" width="1536" height="932" fetchpriority="high" alt="左侧为 Markdown 源码，右侧同步预览流程图与任务清单">
+        <img id="screen" src="docs/screenshots/split.png" width="1440" height="880" fetchpriority="high" alt="《江南采风手记》的 Markdown 源码和图文实时预览">
         <span class="zoom-icon"><svg aria-hidden="true"><use href="#expand"/></svg></span>
       </button>
       <figcaption>
         <div class="views" role="group" aria-label="切换界面截图">
-          <button class="inline" aria-pressed="true" data-offset=".59" data-text="按 F6 开启分屏，在左侧写源码，在右侧核对排版和流程图。">
+          <button class="inline" aria-pressed="true" data-offset=".59" data-text="按 F6 对照源码和排版，插图、引用与任务清单随正文同步更新。">
             <svg aria-hidden="true"><use href="#split"/></svg>分屏预览
           </button>
-          <button class="inline" aria-pressed="false" data-offset=".24" data-image="docs/界面预览.png" data-text="点进段落修改标记，移开光标就能看到排好的正文。">
+          <button class="inline" aria-pressed="false" data-offset=".24" data-image="docs/screenshots/writing.png" data-text="点进段落修改标记，移开光标就能看到排好的正文。">
             <svg aria-hidden="true"><use href="#edit"/></svg>即时编辑
           </button>
-          <button class="inline" aria-pressed="false" data-offset=".23" data-image="docs/表格编辑预览.png" data-text="点进单元格就能编辑，按 Tab 跳到下一格，在末格按 Tab 新增一行。">
-            <svg aria-hidden="true"><use href="#table"/></svg>表格编辑
+          <button class="inline" aria-pressed="false" data-offset=".59" data-image="docs/screenshots/parallel.png" data-text="按 F7 并排打开两篇文稿，一边查阅行程，一边补写手记。">
+            <svg aria-hidden="true"><use href="#parallel-icon"/></svg>并排编辑
           </button>
-          <button class="inline" aria-pressed="false" data-offset=".31" data-image="docs/代码主题.png" data-text="在 12 种配色中挑选代码主题，浅色正文也能搭配深色代码块。">
-            <svg aria-hidden="true"><use href="#code"/></svg>代码主题
+          <button class="inline" aria-pressed="false" data-offset=".24" data-image="docs/screenshots/reading.png" data-text="按 Ctrl + Shift + R 阅读排版后的全文，从左侧大纲跳转到章节。">
+            <svg aria-hidden="true"><use href="#book"/></svg>阅读模式
           </button>
         </div>
-        <p class="caption" aria-live="polite">按 F6 开启分屏，在左侧写源码，在右侧核对排版和流程图。</p>
+        <p class="caption" aria-live="polite">按 F6 对照源码和排版，插图、引用与任务清单随正文同步更新。</p>
       </figcaption>
     </figure>
     <dialog aria-label="界面截图大图">
-      <form method="dialog"><button class="icon-button" aria-label="关闭大图" autofocus><svg aria-hidden="true"><use href="#close"/></svg></button></form>
+      <div class="viewer-tools">
+        <button type="button" class="icon-button previous" aria-label="上一张"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
+        <span class="image-name" aria-live="polite"></span>
+        <button type="button" class="icon-button next" aria-label="下一张"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
+        <form method="dialog"><button class="icon-button" aria-label="关闭大图" autofocus><svg aria-hidden="true"><use href="#close"/></svg></button></form>
+      </div>
       <div class="pan" tabindex="0" role="region" aria-label="放大截图，可滑动查看"><img alt=""></div>
-      <p class="pan-hint">左右滑动查看完整截图</p>
+      <p class="pan-hint">滑动查看完整截图</p>
     </dialog>
 
     <section class="features wrap" id="features" aria-labelledby="feature-title">
-      <h2 id="feature-title">从落笔到交稿</h2>
-      <div class="feature-grid">
-        <article>
-          <h3><svg aria-hidden="true"><use href="#edit"/></svg>中文写作</h3>
-          <p>用模板起草周报或技术方案。完稿时，检查中英文间距、标点和常见错别字。</p>
-        </article>
-        <article>
-          <h3><svg aria-hidden="true"><use href="#code"/></svg>技术文档</h3>
-          <p>把 Excel 数据粘贴成表格，逐格修改。在本机预览 LaTeX 公式和 Mermaid 流程图。</p>
-        </article>
-        <article>
-          <h3><svg aria-hidden="true"><use href="#library"/></svg>本地知识库</h3>
-          <p>打开已有的笔记文件夹，用双向链接串起相关章节。散落在不同文稿里的待办，可以放在同一块看板上。</p>
-        </article>
-        <article>
-          <h3><svg aria-hidden="true"><use href="#image"/></svg>配图与附件</h3>
-          <p>给截图加箭头、文字或马赛克。检查失效链接后，把文稿和配图一起打包。</p>
-        </article>
-        <article>
-          <h3><svg aria-hidden="true"><use href="#branch"/></svg>Git 版本管理</h3>
-          <p>对照两次提交，追踪一段文字的修改记录。提交前，Markleaf 会提醒你检查漏选的附件。</p>
-        </article>
-        <article>
-          <h3><svg aria-hidden="true"><use href="#export"/></svg>多格式导出</h3>
-          <p>导出可继续编辑的 Word 文档，或用 PDF 定稿。也可以生成独立网页、EPUB 电子书和 PNG 长图。</p>
-        </article>
+      <h2 id="feature-title">功能全览</h2>
+      <p class="intro">以下实机截图来自当前源码版。<a href="https://github.com/FrozenFreeFall/moye_makrdown/releases">查看已发布版本</a></p>
+      <div class="manual">
+        <aside aria-label="功能导航">
+          <label class="lookup">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
+            <input id="lookup" type="search" placeholder="搜索功能或快捷键" aria-label="搜索功能或快捷键" autocomplete="off">
+          </label>
+          <nav class="directory" aria-label="功能目录">
+            <a href="#documents"><span>01</span>文稿与窗口</a>
+            <a href="#writing"><span>02</span>写作与大纲</a>
+            <a href="#templates"><span>03</span>模板与校对</a>
+            <a href="#technical"><span>04</span>表格与技术文档</a>
+            <a href="#html-styles"><span>05</span>HTML 与 CSS 混排</a>
+            <a href="#library"><span>06</span>本地知识库</a>
+            <a href="#tasks"><span>07</span>任务清单与看板</a>
+            <a href="#media"><span>08</span>图片与附件</a>
+            <a href="#versioning"><span>09</span>Git 版本管理</a>
+            <a href="#recovery"><span>10</span>草稿、快照与备份</a>
+            <a href="#publish"><span>11</span>导出与分享</a>
+            <a href="#settings"><span>12</span>界面与快捷键</a>
+          </nav>
+          <select id="jump" aria-label="跳转到功能章节"></select>
+          <span role="status" id="matches"></span>
+        </aside>
+        <div class="chapters">
+          <p id="nothing" hidden>没有找到相关功能。试试「表格」「看板」或「F6」。<button>清空搜索</button></p>
+          <article class="chapter" id="documents">
+            <h3><span>01</span>文稿与窗口</h3>
+            <p>写游记时，可以同时打开路线、采访记录和出刊计划，随时对照原始资料。</p>
+            <figure class="gallery" aria-label="文稿与窗口截图">
+              <button class="illustration" aria-haspopup="dialog" aria-label="放大查看文稿与窗口截图">
+                <img src="docs/screenshots/parallel.png" loading="lazy" alt="Markleaf 双文稿对照">
+                <span class="zoom-icon"><svg aria-hidden="true"><use href="#expand"/></svg></span>
+              </button>
+              <figcaption class="views" role="group" aria-label="切换文稿与窗口截图">
+                <button aria-pressed="true">双文稿对照</button>
+                <button aria-pressed="false" data-image="docs/screenshots/find.png">查找替换</button>
+                <button aria-pressed="false" data-image="docs/screenshots/startup.png">启动模式</button>
+              </figcaption>
+            </figure>
+            <dl>
+              <div><dt>打开本地文稿</dt><dd>把 .md、.markdown、.mdown 或 .txt 拖进窗口，或按 <kbd>Ctrl+O</kbd> 打开。<kbd>Ctrl+N</kbd> 新建文稿，<kbd>Ctrl+Shift+O</kbd> 浏览文件夹。文件侧栏保留最近打开的 12 篇文稿。</dd></div>
+              <div><dt>多标签与窗口</dt><dd>拖动标签排序，右键固定、移到右侧或批量关闭。<kbd>Ctrl+Tab</kbd> 和 <kbd>Ctrl+Shift+Tab</kbd> 切换标签，<kbd>Ctrl+W</kbd> 关闭当前页。单实例复用窗口，多实例可分别打开不同知识库。</dd></div>
+              <div><dt>并排编辑</dt><dd>按 <kbd>F7</kbd> 在右侧以源码打开另一篇文稿，左右都能改。点「换一篇」切换参考资料，排版命令作用于主编辑区。<kbd>Ctrl+S</kbd> 保存当前文稿，<kbd>Ctrl+Shift+S</kbd> 另存，<kbd>Ctrl+Alt+S</kbd> 全部保存。</dd></div>
+              <div><dt>快速定位</dt><dd><kbd>Ctrl+P</kbd> 搜索最近文稿和库内文件，<kbd>Alt+←</kbd>、<kbd>Alt+→</kbd> 按访问顺序跳转。已保存的文稿可用 <kbd>Ctrl+F2</kbd> 切换行书签，按 <kbd>Alt+F2</kbd> 跨文件定位。</dd></div>
+              <div><dt>查找和替换</dt><dd>选中单行文字后按 <kbd>Ctrl+F</kbd> 查找，<kbd>Ctrl+H</kbd> 替换。可区分大小写、查看匹配数、逐个或全部替换。<kbd>Enter</kbd> 和 <kbd>Shift+Enter</kbd> 循环跳转，阅读模式下查找会切回原文。</dd></div>
+            </dl>
+          </article>
+
+          <article class="chapter" id="writing">
+            <h3><span>02</span>写作与大纲</h3>
+            <p>起草时只看当前段落的标记，调整文章结构时，直接在大纲里拖动整章。</p>
+            <figure class="gallery" aria-label="写作与大纲截图">
+              <button class="illustration" aria-haspopup="dialog" aria-label="放大查看写作与大纲截图">
+                <img src="docs/screenshots/outline.png" loading="lazy" alt="Markleaf 自动目录">
+                <span class="zoom-icon"><svg aria-hidden="true"><use href="#expand"/></svg></span>
+              </button>
+              <figcaption class="views" role="group" aria-label="切换写作与大纲截图">
+                <button aria-pressed="true">自动目录</button>
+                <button aria-pressed="false" data-image="docs/screenshots/writing.png">即时排版</button>
+                <button aria-pressed="false" data-image="docs/screenshots/focus.png">专注写作</button>
+              </figcaption>
+            </figure>
+            <dl>
+              <div><dt>编辑、源码与阅读</dt><dd>光标离开当前行后，Markdown 标记会收起。<kbd>Ctrl+/</kbd> 切换源码，共用文本和撤销记录。<kbd>Ctrl+Shift+R</kbd> 阅读全文。<kbd>F6</kbd> 在右侧实时预览同一篇文稿，并按比例跟随滚动。</dd></div>
+              <div><dt>段落与行内格式</dt><dd><kbd>Ctrl+0</kbd> 设为正文，<kbd>Ctrl+1</kbd> 到 <kbd>Ctrl+6</kbd> 设置标题。可批量设置列表、任务、引用和分隔线。选中文字后用 <kbd>Ctrl+B</kbd> 加粗、<kbd>Ctrl+I</kbd> 设为斜体、<kbd>Ctrl+K</kbd> 插入链接。还支持删除线、行内代码、高亮、上下标和行内公式。</dd></div>
+              <div><dt>快捷插入</dt><dd>在空行输入 <code>/</code> 插入标题、任务、表格、代码、图片、页面引用、目录、提示块、公式或流程图，按 <kbd>Esc</kbd> 保留斜杠。用 <kbd>Ctrl+Shift+7</kbd>、<kbd>Ctrl+Shift+8</kbd> 和 <kbd>Ctrl+Shift+X</kbd> 创建有序、无序和任务列表，<kbd>Ctrl+Shift+Q</kbd> 添加引用。回车自动续写，<kbd>Tab</kbd> 和 <kbd>Shift+Tab</kbd> 调整缩进，<kbd>Shift+Enter</kbd> 换行。</dd></div>
+              <div><dt>移动与折叠</dt><dd>拖动正文左侧的点阵移动段落，或按 <kbd>Ctrl+Shift+↑</kbd> 和 <kbd>Ctrl+Shift+↓</kbd> 上下移动选中行。拖动大纲标题可调整整章顺序，右键调整同级章节。<kbd>Ctrl+Shift+[</kbd> 折叠或展开章节，<kbd>Ctrl+Shift+]</kbd> 展开全文。</dd></div>
+              <div><dt>自动目录</dt><dd>单独一行输入 <code>[TOC]</code> 或 <code>[[TOC]]</code>。目录会随 Markdown 标题和独立成行的 HTML 标题更新，点击即可跳转。编辑区超过 48 个标题可翻页。</dd></div>
+              <div><dt>扩展语法</dt><dd>支持脚注、定义列表、自动链接和 YAML 文首属性。用 <code>> [!TIP]</code> 写提示，还能选用 NOTE、IMPORTANT、WARNING 和 CAUTION。</dd></div>
+            </dl>
+          </article>
+
+          <article class="chapter" id="templates">
+            <h3><span>03</span>模板与校对</h3>
+            <p>从常用结构起稿，交稿前逐项核对中文排版和英文拼写。</p>
+            <figure class="gallery" aria-label="模板与校对截图">
+              <button class="illustration" aria-haspopup="dialog" aria-label="放大查看模板与校对截图">
+                <img src="docs/screenshots/templates.png" loading="lazy" alt="Markleaf 从模板新建">
+                <span class="zoom-icon"><svg aria-hidden="true"><use href="#expand"/></svg></span>
+              </button>
+              <figcaption class="views" role="group" aria-label="切换模板与校对截图">
+                <button aria-pressed="true">从模板新建</button>
+                <button aria-pressed="false" data-image="docs/screenshots/proofread.png">中文检查</button>
+                <button aria-pressed="false" data-image="docs/screenshots/spelling.png">英文拼写</button>
+              </figcaption>
+            </figure>
+            <dl>
+              <div><dt>17 种内置模板</dt><dd><kbd>Ctrl+Shift+N</kbd> 可选日记、工作日报、周报、月度总结、需求文档、技术方案、接口文档、项目计划、任务清单、会议纪要、技术博客、科普文章、读书笔记、学习笔记、市场调研、竞品分析和商业计划。</dd></div>
+              <div><dt>自己的模板</dt><dd>在「文件」里把当前文稿保存为模板，或修改已有模板后另存。用 <code>{{标题}}</code>、<code>{{作者}}</code>、<code>{{项目名称}}</code>、<code>{{日期}}</code>、<code>{{时间}}</code> 和 <code>{{星期}}</code> 自动填入信息。</dd></div>
+              <div><dt>转换粘贴</dt><dd><kbd>Ctrl+Shift+V</kbd> 将复制的网页内容或表格转为 Markdown。也可通过「编辑 → 粘贴表格数据」导入 Excel 多列数据，首行用作表头。</dd></div>
+              <div><dt>中文排版检查</dt><dd>在「编辑」中分别勾选中英文与数字间距、中文标点、常见错别字。对照原文和规则给出的建议，确认后再应用。</dd></div>
+              <div><dt>英文拼写检查</dt><dd>使用离线英文词典逐处定位待核对的单词。可以接受建议、手动输入替换词，或把专有名词加入个人词典。</dd></div>
+            </dl>
+          </article>
+
+          <article class="chapter" id="technical">
+            <h3><span>04</span>表格与技术文档</h3>
+            <p>用单元格整理计划，让代码、公式和流程图与正文一起保存。</p>
+            <figure class="gallery" aria-label="表格与技术文档截图">
+              <button class="illustration" aria-haspopup="dialog" aria-label="放大查看表格与技术文档截图">
+                <img src="docs/screenshots/table.png" loading="lazy" alt="Markleaf 表格编辑">
+                <span class="zoom-icon"><svg aria-hidden="true"><use href="#expand"/></svg></span>
+              </button>
+              <figcaption class="views" role="group" aria-label="切换表格与技术文档截图">
+                <button aria-pressed="true">表格编辑</button>
+                <button aria-pressed="false" data-image="docs/screenshots/math.png">公式与代码</button>
+                <button aria-pressed="false" data-image="docs/screenshots/diagram.png">Mermaid 图表</button>
+                <button aria-pressed="false" data-image="docs/screenshots/themes.png">代码主题</button>
+              </figcaption>
+            </figure>
+            <dl>
+              <div><dt>逐格编辑表格</dt><dd><kbd>Ctrl+T</kbd> 选择行列数，点击顶层 Markdown 表格中的单元格直接修改。工具栏可调整大小、列对齐和行列顺序。右键还可复制表格、整理源码、插入或删除行列。嵌套在列表和引用中的表格请编辑源码。</dd></div>
+              <div><dt>键盘操作</dt><dd><kbd>Tab</kbd>、<kbd>Shift+Tab</kbd> 在单元格间移动，末格按 Tab 自动追加一行。<kbd>Enter</kbd> 到下一行同列，<kbd>Shift+Enter</kbd> 在格内换行，<kbd>Ctrl+Enter</kbd> 在下方插行。按住 Alt 配合方向键移动行列，<kbd>Ctrl+Shift+Backspace</kbd> 删除当前行，<kbd>Esc</kbd> 退出单元格。</dd></div>
+              <div><dt>代码块</dt><dd><kbd>Ctrl+Shift+K</kbd> 创建代码块，在「段落」或右键菜单切换语言。支持 Java、Kotlin、XML、Python、JavaScript、TypeScript、JSON、HTML、CSS、SQL、C、C++、C#、Go、Shell 和 YAML 等。未识别语言和超过 10 万字符的单个代码块显示为等宽纯文本。</dd></div>
+              <div><dt>配色、行号与复制</dt><dd>在「视图 → 代码主题」预览 12 种配色，代码块可独立于明暗主题。每块代码单独编号，折行不重复计数。右键或点预览中的按钮复制正文，导出时隐藏行号和复制按钮。</dd></div>
+              <div><dt>公式与流程图</dt><dd>用 <code>$...$</code> 写行内 LaTeX 公式，用 <code>$$</code> 包住独立公式。点击已排版的公式继续改写。用 <code>mermaid</code> 代码块绘制流程图和时序图，按 <kbd>F6</kbd> 预览。图表和公式在本机渲染，排版导出时嵌为图片，无法绘制时保留源码。</dd></div>
+            </dl>
+          </article>
+
+          <article class="chapter" id="html-styles">
+            <h3><span>05</span>HTML 与 CSS 混排</h3>
+            <p>需要跨行表格、图注或局部样式时，从 HTML 菜单生成标签，结果直接写回 .md 原文。</p>
+            <figure class="gallery" aria-label="HTML 与 CSS 混排截图">
+              <button class="illustration" aria-haspopup="dialog" aria-label="放大查看HTML 与 CSS 混排截图">
+                <img src="docs/screenshots/html.png" loading="lazy" alt="Markleaf 混排预览">
+                <span class="zoom-icon"><svg aria-hidden="true"><use href="#expand"/></svg></span>
+              </button>
+              <figcaption class="views" role="group" aria-label="切换HTML 与 CSS 混排截图">
+                <button aria-pressed="true">混排预览</button>
+                <button aria-pressed="false" data-image="docs/screenshots/css.png">自定义样式</button>
+                <button aria-pressed="false" data-image="docs/screenshots/html-table.png">合并单元格</button>
+                <button aria-pressed="false" data-image="docs/screenshots/html-image.png">图片与图注</button>
+              </figcaption>
+            </figure>
+            <dl>
+              <div><dt>插入与修改</dt><dd>在编辑或源码模式下，选中文字或右键单元格打开「HTML」。未选中时会插入占位内容。移开光标查看效果，点击片段继续修改。窄窗口可从「菜单 → HTML」进入。</dd></div>
+              <div><dt>结构与语义</dt><dd>可插入带下划线的文字、汉字注音、标题、段落、居中容器、章节、页眉页脚、列表、链接与锚点。用折叠内容收起长说明，也能标出代码、键盘按键、示例输出和引用。菜单还提供特殊字符、HTML 实体和注释命令。</dd></div>
+              <div><dt>局部 CSS</dt><dd>用预设、取色器或自定义数值调整字体、排版、尺寸、边框、间距、列表与表格。右侧预览生成的 CSS，新样式会合并进标签的 <code>style</code> 属性。清除局部样式时保留标签。</dd></div>
+              <div><dt>跨行跨列表格</dt><dd>新建 HTML 表格时设置表头与合并范围，或在已有的 <code>td</code>、<code>th</code> 内用 <code>colspan</code> 向右合并、<code>rowspan</code> 向下合并。非空内容换行保留，不能跨越表头、主体与表尾。拆回单格会补空格，恢复原内容请用撤销。</dd></div>
+              <div><dt>图片与媒体</dt><dd>为图片设置替代文字、悬停提示、尺寸、对齐、边框、圆角和图注。响应式图片可按窗口宽度或明暗主题切换。可插入音频、视频和媒体源，音视频链接交给系统程序打开，导出 HTML 后需保留相对路径。</dd></div>
+              <div><dt>预览范围</dt><dd>只渲染支持的标签和内联 CSS，不运行脚本或事件属性，也不自动加载外部样式。HTML 引用公网或文稿目录外的图片时需点击确认。</dd></div>
+            </dl>
+          </article>
+
+          <article class="chapter" id="library">
+            <h3><span>06</span>本地知识库</h3>
+            <p>把已有文件夹作为知识库打开。子页面保存在同名目录中，正文依旧是普通 Markdown 文件。</p>
+            <figure class="gallery" aria-label="本地知识库截图">
+              <button class="illustration" aria-haspopup="dialog" aria-label="放大查看本地知识库截图">
+                <img src="docs/screenshots/library.png" loading="lazy" alt="Markleaf 页面树">
+                <span class="zoom-icon"><svg aria-hidden="true"><use href="#expand"/></svg></span>
+              </button>
+              <figcaption class="views" role="group" aria-label="切换本地知识库截图">
+                <button aria-pressed="true">页面树</button>
+                <button aria-pressed="false" data-image="docs/screenshots/references.png">反向链接</button>
+                <button aria-pressed="false" data-image="docs/screenshots/catalog.png">属性筛选</button>
+              </figcaption>
+            </figure>
+            <dl>
+              <div><dt>新建、打开与导入</dt><dd><kbd>Ctrl+Alt+O</kbd> 直接管理原目录，也可以新建、切换或关闭知识库，或者从 Git 克隆。用「导入」复制文稿、文件夹和关联的本地附件，保留原件和目录层级，同名文件自动编号。</dd></div>
+              <div><dt>组织页面</dt><dd><kbd>Ctrl+Alt+N</kbd> 新建页面，点父页面旁的加号建立子页面。拖动排序或换父级，点击路径回到上层。可收藏、查看最近访问、复制、移动、重命名或从回收站恢复页面。移动和改名会连同子目录处理，并更新可识别的相对链接。</dd></div>
+              <div><dt>页面与章节链接</dt><dd>在已保存的库内文稿输入 <code>[[</code> 或按 <kbd>Ctrl+Alt+K</kbd>，选择页面、标题或新建同级页面。实际保存为标准相对链接。阅读时悬停预览，在「引用与反向链接」中双击定位原文。</dd></div>
+              <div><dt>全文与属性搜索</dt><dd><kbd>Ctrl+Shift+F</kbd> 搜索标题和已保存的正文，外部修改后按 <kbd>F5</kbd> 刷新。用 YAML 管理标签、状态、作者、日期、分类，再按关键词、状态、标签或创建和修改时间组合筛选。</dd></div>
+              <div><dt>拆分与合并</dt><dd>按标题级别把长文拆成编号子页面，也可把多篇拖动排序后合成带目录的新文稿。合并时调整标题层级，略去各页文首属性。两种操作都保留原稿。</dd></div>
+            </dl>
+          </article>
+
+          <article class="chapter" id="tasks">
+            <h3><span>07</span>任务清单与看板</h3>
+            <p>在会议纪要里记下行动项，打开看板就能与其他文稿中的待办一起安排。</p>
+            <figure class="gallery" aria-label="任务清单与看板截图">
+              <button class="illustration" aria-haspopup="dialog" aria-label="放大查看任务清单与看板截图">
+                <img src="docs/screenshots/tasks.png" loading="lazy" alt="Markleaf 任务看板">
+                <span class="zoom-icon"><svg aria-hidden="true"><use href="#expand"/></svg></span>
+              </button>
+              <figcaption class="views" role="group" aria-label="切换任务清单与看板截图">
+                <button aria-pressed="true">任务看板</button>
+                <button aria-pressed="false" data-image="docs/screenshots/task-list.png">全局任务</button>
+              </figcaption>
+            </figure>
+            <dl>
+              <div><dt>写进正文</dt><dd>用 <code>- [ ] 核对封面 #进行中 📅 2027-01-15 !高</code> 记录任务。状态、截止日期和优先级都可省略。光标移开后，点击复选框就能切换完成状态。</dd></div>
+              <div><dt>跨文稿筛选</dt><dd>在「知识 → 全局任务」按关键词、状态、是否逾期或优先级筛选，直接切换完成状态，也可以回到任务所在的那一行。</dd></div>
+              <div><dt>从看板修改</dt><dd>看板按待办、进行中、已完成分栏。双击任务调整状态、日期和优先级，改动写回来源文稿，保存前可以撤销。</dd></div>
+            </dl>
+          </article>
+
+          <article class="chapter" id="media">
+            <h3><span>08</span>图片与附件</h3>
+            <p>从截图标注到整理素材，配图可以一直跟着文稿走。</p>
+            <figure class="gallery" aria-label="图片与附件截图">
+              <button class="illustration" aria-haspopup="dialog" aria-label="放大查看图片与附件截图">
+                <img src="docs/screenshots/images.png" loading="lazy" alt="Markleaf 图片标注">
+                <span class="zoom-icon"><svg aria-hidden="true"><use href="#expand"/></svg></span>
+              </button>
+              <figcaption class="views" role="group" aria-label="切换图片与附件截图">
+                <button aria-pressed="true">图片标注</button>
+                <button aria-pressed="false" data-image="docs/screenshots/assets.png">资源管理</button>
+                <button aria-pressed="false" data-image="docs/screenshots/check.png">检查知识库</button>
+              </figcaption>
+            </figure>
+            <dl>
+              <div><dt>粘贴与缩放</dt><dd>先保存文稿，再拖入图片、按 <kbd>Ctrl+V</kbd> 粘贴截图，或按 <kbd>Ctrl+Shift+I</kbd> 选图。截图和从外部目录插入的图片放在文稿旁的 <code>assets</code> 文件夹。拖动独占一行图片的右下角即可调宽，原图尺寸保持不变。</dd></div>
+              <div><dt>处理与标注</dt><dd>在「知识 → 图片处理与标注」调整输出宽度、格式和质量。用方框、箭头、画笔、文字或马赛克标出重点。可以撤销标注，另存副本后直接插入文稿。</dd></div>
+              <div><dt>资源管理</dt><dd>查看缩略图、文件体积和引用位置，筛出重复或未引用的附件。插入、重命名并更新链接，或把未使用的附件移入回收站。清理前先核对库外引用。</dd></div>
+              <div><dt>检查知识库</dt><dd>扫描本地缺失文件、失效标题、越界路径、无法预览的图片、未引用附件和超过 32 MiB 的大附件。常规 Markdown 默认只读取文稿目录和子目录里的图片。</dd></div>
+              <div><dt>预览范围</dt><dd>支持 PNG、JPEG、WebP、BMP 和 GIF 静态帧。本地单图上限为 32 MiB 和 4000 万像素，网络图片上限为 16 MiB。</dd></div>
+            </dl>
+          </article>
+
+          <article class="chapter" id="versioning">
+            <h3><span>09</span>Git 版本管理</h3>
+            <p>写完一轮修改，先看具体改了哪几段，再把正文和需要的附件一起提交。</p>
+            <figure class="gallery" aria-label="Git 版本管理截图">
+              <button class="illustration" aria-haspopup="dialog" aria-label="放大查看Git 版本管理截图">
+                <img src="docs/screenshots/git-diff.png" loading="lazy" alt="Markleaf 对比修改">
+                <span class="zoom-icon"><svg aria-hidden="true"><use href="#expand"/></svg></span>
+              </button>
+              <figcaption class="views" role="group" aria-label="切换Git 版本管理截图">
+                <button aria-pressed="true">对比修改</button>
+                <button aria-pressed="false" data-image="docs/screenshots/git-panel.png">提交面板</button>
+                <button aria-pressed="false" data-image="docs/screenshots/git-history.png">提交图与时间轴</button>
+              </figcaption>
+            </figure>
+            <dl>
+              <div><dt>连接仓库</dt><dd>先安装系统 Git，在「设置 → Git 设置」初始化或使用已有仓库，填写姓名、邮箱和分支。可以只在本地记录版本，或把已有项目克隆到空目录。</dd></div>
+              <div><dt>检查与提交</dt><dd>保存后按 <kbd>Ctrl+Shift+G</kbd>，勾选文稿并填写说明，按 <kbd>Ctrl+Enter</kbd> 提交。提交前可检查缺失、忽略和漏选的关联附件，补选需要的文件。</dd></div>
+              <div><dt>逐段对比</dt><dd>双击变更逐行查看差异，跳到上一处或下一处，按改动块撤销。在文稿历史中按住 Ctrl 选择两次提交进行比较，也能另存旧版本。直接恢复 Git 历史版本会覆盖该文件未提交的修改。</dd></div>
+              <div><dt>追溯历史</dt><dd>用提交图和时间轴查看作者、变更文件和分支关系，为重要提交添加本地标签。当正文与最新提交一致时，可追踪选中段落的修改记录。</dd></div>
+              <div><dt>分支与远程</dt><dd>可创建、切换、重命名本地分支。远程地址支持 HTTPS、SSH 和本地路径，凭证或密钥由系统 Git 管理。测试连接后按 <kbd>Ctrl+Shift+P</kbd> 推送当前分支，状态栏显示最近一次获取的同步进度。</dd></div>
+              <div><dt>同步与冲突</dt><dd>先提交再拉取。「同步」依次拉取和推送。冲突时可保留本地、采用远程或手动编辑后标记解决，再提交合并结果，也可取消合并。推送失败时本地提交仍在。</dd></div>
+              <div><dt>自动与定时提交</dt><dd>可开启保存或移动文稿后提交，以及提交后自动推送。定时本地提交可设 1 至 1440 分钟，只处理本窗口保存的相关改动，关闭时提交但不推送。以上功能默认关闭。</dd></div>
+            </dl>
+          </article>
+
+          <article class="chapter" id="recovery">
+            <h3><span>10</span>草稿、快照与备份</h3>
+            <p>改稿时想找回前一版，即使没安装 Git，也可以从本地历史中查看旧稿。</p>
+            <figure class="gallery" aria-label="草稿、快照与备份截图">
+              <button class="illustration" aria-haspopup="dialog" aria-label="放大查看草稿、快照与备份截图">
+                <img src="docs/screenshots/snapshots.png" loading="lazy" alt="Markleaf 本地历史快照">
+                <span class="zoom-icon"><svg aria-hidden="true"><use href="#expand"/></svg></span>
+              </button>
+            </figure>
+            <dl>
+              <div><dt>草稿与会话恢复</dt><dd>停止输入约 1.2 秒后自动暂存未保存的修改。异常退出后再次直接启动，可逐篇恢复、丢弃或稍后处理。正常启动默认恢复已保存的标签、固定状态、查看模式和阅读位置，可在「视图」关闭。</dd></div>
+              <div><dt>本地历史快照</dt><dd>在「版本」里对比当前文稿与旧稿，恢复到编辑器后可以撤销，按 <kbd>Ctrl+S</kbd> 才写回文件。每个文件路径默认保留最近 50 份，相同内容跳过。草稿为明文，快照是未加密的压缩文本，均保存在本机应用数据目录。</dd></div>
+              <div><dt>覆盖与编码</dt><dd>外部程序改动过文件时，覆盖前会提示另存、取消或确认。保存沿用原编码和主要换行符，支持 UTF-8、GB18030 及带 BOM 的 UTF-16、UTF-32。新建或另存默认 UTF-8。</dd></div>
+              <div><dt>整库备份与恢复</dt><dd>在「知识」中把文稿、普通附件、收藏、排序和回收站备份到库外，恢复到新目录。备份跳过 Git 数据、其他隐藏文件、符号链接和开发依赖。手动迁移请带上 <code>.moye</code> 目录，Git 克隆不会恢复这些本机信息。</dd></div>
+            </dl>
+          </article>
+
+          <article class="chapter" id="publish">
+            <h3><span>11</span>导出与分享</h3>
+            <p>同一份原稿，给编辑发可改的 Word，给读者发 PDF，也可以连同素材打包交接。</p>
+            <figure class="gallery" aria-label="导出与分享截图">
+              <button class="illustration" aria-haspopup="dialog" aria-label="放大查看导出与分享截图">
+                <img src="docs/screenshots/export.png" loading="lazy" alt="Markleaf 排版主题与 CSS">
+                <span class="zoom-icon"><svg aria-hidden="true"><use href="#expand"/></svg></span>
+              </button>
+              <figcaption class="views" role="group" aria-label="切换导出与分享截图">
+                <button aria-pressed="true">排版主题与 CSS</button>
+                <button aria-pressed="false" data-image="docs/screenshots/bundle.png">图文包 ZIP</button>
+              </figcaption>
+            </figure>
+            <dl>
+              <div><dt>Word 与 PDF</dt><dd>导出 Word（DOCX）时使用原生样式，标题、列表和表格仍能编辑，支持合并单元格。PDF 按 A4 分页，适合打印和定稿。<kbd>Ctrl+Alt+P</kbd> 快速导出默认版式的 PDF。</dd></div>
+              <div><dt>HTML、EPUB 和长图</dt><dd>独立 HTML 会嵌入已加载的图片。EPUB 按标题生成导航目录。PNG 将全文排为一张长图，内容过长时可先拆分章节或改用 PDF。</dd></div>
+              <div><dt>复制与保留原稿</dt><dd>「复制为富文本」可以复制选区，未选中时复制全文。在「文件」中导出 Markdown 副本可保留标记与代码原文，单独分享时记得带上配图。</dd></div>
+              <div><dt>主题与 CSS</dt><dd>在「导出」预览 Markleaf 原色、清墨、技术蓝、书卷和黑白简印五套主题，输入 CSS 或载入本地 UTF-8 样式表。预览支持部分规则，所选主题用于 PDF、HTML、EPUB、PNG 和富文本。文件菜单的 PDF 和 HTML 使用默认版式。</dd></div>
+              <div><dt>导入与导出图文包</dt><dd>勾选单篇、多篇或整组子页面，收集直接引用的本地图片和受支持附件，检查缺失引用和未选的关联页面。ZIP 导入时会在当前库新建目录。上限为 5000 项，每个文件 256 MiB，合计 1 GiB。</dd></div>
+            </dl>
+          </article>
+
+          <article class="chapter" id="settings">
+            <h3><span>12</span>界面与快捷键</h3>
+            <p>调好版心和行距，再把每天都用的操作换成熟悉的按键。</p>
+            <figure class="gallery" aria-label="界面与快捷键截图">
+              <button class="illustration" aria-haspopup="dialog" aria-label="放大查看界面与快捷键截图">
+                <img src="docs/screenshots/dark.png" loading="lazy" alt="Markleaf 深色模式">
+                <span class="zoom-icon"><svg aria-hidden="true"><use href="#expand"/></svg></span>
+              </button>
+              <figcaption class="views" role="group" aria-label="切换界面与快捷键截图">
+                <button aria-pressed="true">深色模式</button>
+                <button aria-pressed="false" data-image="docs/screenshots/keys.png">自定义快捷键</button>
+                <button aria-pressed="false" data-image="docs/screenshots/commands.png">查找命令</button>
+                <button aria-pressed="false" data-image="docs/screenshots/appearance.png">写作外观</button>
+                <button aria-pressed="false" data-image="docs/screenshots/about.png">关于软件</button>
+              </figcaption>
+            </figure>
+            <dl>
+              <div><dt>写作外观</dt><dd>在「设置」中调整正文字体、字号、额外行距和版心宽度。<kbd>Ctrl+Shift+D</kbd> 切换明暗，<kbd>Ctrl+Shift+L</kbd> 收起侧栏。打字机模式尽量让当前行居中，按 <kbd>F8</kbd> 隐藏工具栏和侧栏，<kbd>Esc</kbd> 退出专注。</dd></div>
+              <div><dt>缩放与状态栏</dt><dd>按住 Ctrl 滚动鼠标或用 <kbd>Ctrl+=</kbd>、<kbd>Ctrl+-</kbd> 调整字号，点击缩放百分比恢复默认。状态栏显示字数、行列或单元格位置、编码和缩放比例，悬停编码可看换行符。</dd></div>
+              <div><dt>查找命令</dt><dd>点击标签栏右侧「命令」或按 <kbd>Ctrl+Shift+A</kbd>，输入关键词快速执行命令。用空格组合关键词，例如 <code>HTML 红色</code>，可同时找到文字和背景颜色设置。</dd></div>
+              <div><dt>自定义快捷键</dt><dd>按分类浏览，用命令名或组合键搜索，筛选已修改项。双击或按回车录入，Delete 清除，Esc 取消。支持冲突提示、单项或全部重置。局部操作仅供查阅，HTML 菜单命令通过查找命令调用。</dd></div>
+              <div><dt>默认应用与帮助</dt><dd>Windows 便携版首次运行会加入「打开方式」。从「设置 → .md 文件关联」进入系统默认应用设置，移动程序后可更新关联。Linux 由桌面环境管理。按 <kbd>F1</kbd> 打开可编辑的使用指南，在「帮助 → 关于 Markleaf」查看版本、开发团队和官网。</dd></div>
+            </dl>
+          </article>
+        </div>
       </div>
     </section>
 
@@ -489,31 +847,133 @@
       }
     });
 
-    const screenshot = document.querySelector('#screen');
-    const caption = document.querySelector('.caption');
-    const views = document.querySelectorAll('.views button');
-    views[0].dataset.image = screenshot.src;
-    views.forEach(button => {
-      button.addEventListener('click', () => {
-        views.forEach(view => view.setAttribute('aria-pressed', view === button));
-        screenshot.src = button.dataset.image;
-        screenshot.alt = 'Markleaf ' + button.textContent.trim() + '界面';
-        caption.textContent = button.dataset.text;
-      });
-    });
+    // Both the introductory gallery and each chapter use the same image viewer.
     const viewer = document.querySelector('dialog');
     const large = viewer.querySelector('img');
     const pan = viewer.querySelector('.pan');
-    document.querySelector('.frame').addEventListener('click', () => {
-      large.src = screenshot.src;
-      large.alt = screenshot.alt;
-      viewer.showModal();
-      const active = document.querySelector('.views [aria-pressed="true"]');
-      pan.scrollTo(pan.scrollWidth * Number(active.dataset.offset), 0);
+    const previous = viewer.querySelector('.previous');
+    const next = viewer.querySelector('.next');
+    let stepImage;
+    function showLarge(image, label, offset) {
+      viewer.querySelector('.image-name').textContent = label;
+      large.alt = image.alt;
+      large.onload = () => {
+        pan.scrollTo(pan.scrollWidth * offset, 0);
+        viewer.querySelector('.pan-hint').hidden = pan.scrollWidth <= pan.clientWidth && pan.scrollHeight <= pan.clientHeight;
+      };
+      large.src = image.src;
+      if (!viewer.open) viewer.showModal();
+    }
+    document.querySelectorAll('.showcase, .gallery').forEach(figure => {
+      const image = figure.querySelector('img');
+      const buttons = [...figure.querySelectorAll('.views button')];
+      const caption = figure.querySelector('.caption');
+      let current = 0;
+      if (buttons.length) buttons[0].dataset.image = image.src;
+      function enlarge() {
+        const active = buttons[current];
+        const label = active ? active.textContent.trim() + '  ·  ' + (current + 1) + ' / ' + buttons.length : image.alt;
+        previous.hidden = next.hidden = !active;
+        showLarge(image, label, Number(active?.dataset.offset || 0));
+      }
+      function choose(index) {
+        current = index;
+        const active = buttons[current];
+        buttons.forEach(button => button.setAttribute('aria-pressed', button === active));
+        image.src = active.dataset.image;
+        image.alt = 'Markleaf ' + active.textContent.trim();
+        if (caption) caption.textContent = active.dataset.text;
+        if (viewer.open) enlarge();
+      }
+      buttons.forEach((button, i) => button.addEventListener('click', () => choose(i)));
+      figure.querySelector('[aria-haspopup="dialog"]').addEventListener('click', () => {
+        stepImage = delta => {
+          if (buttons.length) choose((current + delta + buttons.length) % buttons.length);
+        };
+        enlarge();
+      });
+    });
+    previous.addEventListener('click', () => stepImage(-1));
+    next.addEventListener('click', () => stepImage(1));
+    viewer.addEventListener('keydown', event => {
+      if (event.target === pan && pan.scrollWidth > pan.clientWidth) return;
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        event.preventDefault();
+        stepImage(event.key === 'ArrowLeft' ? -1 : 1);
+      }
     });
     viewer.addEventListener('click', event => {
-      if (event.target === viewer) viewer.close();
+      if (event.target === viewer || event.target === pan) viewer.close();
     });
+
+    const lookup = document.querySelector('#lookup');
+    const jump = document.querySelector('#jump');
+    const empty = document.querySelector('#nothing');
+    const manual = document.querySelector('.manual');
+    const normalize = text => text.toLowerCase().replace(/\s+/g, '');
+    const chapters = [...document.querySelectorAll('.directory a')].map(link => {
+      const section = document.querySelector(link.hash);
+      const option = new Option(section.querySelector('h3').lastChild.textContent, link.hash);
+      jump.add(option);
+      return { section, link, option, text: normalize(section.textContent),
+        rows: [...section.querySelectorAll('dl > div')], tabs: [...section.querySelectorAll('.views button')] };
+    });
+    function markCurrent() {
+      const current = chapters.filter(item => !item.section.hidden);
+      if (!current.length) return;
+      const active = current.filter(item => item.section.getBoundingClientRect().top <= 140).pop() || current[0];
+      if (active.link.hasAttribute('aria-current') && jump.value === active.link.hash) return;
+      chapters.forEach(({ link }) => link.removeAttribute('aria-current'));
+      active.link.setAttribute('aria-current', 'location');
+      jump.value = active.link.hash;
+      const list = manual.querySelector('.directory');
+      if (list.scrollHeight > list.clientHeight) {
+        list.scrollTop = active.link.offsetTop - list.clientHeight / 2;
+      }
+    }
+    function filterChapters() {
+      const terms = lookup.value.trim().toLowerCase().replace(/\s*\+\s*/g, '+').split(/\s+/).filter(Boolean);
+      const matches = text => terms.every(term => text.includes(term));
+      let count = 0;
+      chapters.forEach(({ section, link, option, text, rows, tabs }) => {
+        const found = matches(text);
+        section.hidden = link.hidden = option.hidden = !found;
+        option.disabled = !found;
+        if (!found) return;
+        count++;
+        const entries = rows.filter(row => matches(normalize(row.textContent)));
+        const wholeChapter = matches(normalize(section.querySelector('h3').textContent));
+        rows.forEach(row => row.hidden = !wholeChapter && entries.length > 0 && !entries.includes(row));
+        if (terms.length) tabs.find(tab => matches(normalize(tab.textContent)))?.click();
+      });
+      empty.hidden = count !== 0;
+      jump.disabled = !count;
+      if (!count) jump.selectedIndex = -1;
+      document.querySelector('#matches').textContent = terms.length ? '找到 ' + count + ' 个相关章节' : '';
+      if (manual.getBoundingClientRect().top < 0) manual.scrollIntoView({ behavior: 'instant' });
+      markCurrent();
+    }
+    lookup.addEventListener('input', filterChapters);
+    empty.querySelector('button').addEventListener('click', () => {
+      lookup.value = '';
+      filterChapters();
+      lookup.focus({ preventScroll: true });
+    });
+    jump.addEventListener('change', () => {
+      if (location.hash === jump.value) document.querySelector(jump.value).scrollIntoView();
+      else location.hash = jump.value;
+    });
+    window.addEventListener('hashchange', () => {
+      const target = chapters.find(item => item.link.hash === location.hash);
+      if (target?.section.hidden) {
+        lookup.value = '';
+        filterChapters();
+        target.section.scrollIntoView();
+      }
+    });
+    window.addEventListener('scroll', markCurrent, { passive: true });
+    window.addEventListener('resize', markCurrent);
+    markCurrent();
   </script>
 </body>
 </html>
