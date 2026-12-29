@@ -85,33 +85,38 @@ class Hills(QWidget):
         painter.end()
 
 
-class Sidebar(QFrame):
+class Sidebar(QWidget):
     jump = Signal(int)
     picked = Signal(object)
     choose = Signal()
     create = Signal()
     theme = Signal()
     help = Signal()
+    collapse = Signal()
     viewChanged = Signal(int)
 
     def __init__(self):
         super().__init__()
-        self.setObjectName("sidebar")
-        self.setFixedWidth(280)
-        layout = column(self)
+        # Slide a full-width panel behind the left edge without reflowing its trees.
+        self.panel = QFrame(self)
+        self.panel.setObjectName("sidebar")
+        self._fraction = 1.0
+        layout = column(self.panel)
         header = QWidget()
         header.setFixedHeight(56)
-        top = row(header, (19, 0, 12, 0), 5)
+        top = row(header, (15, 0, 8, 0), 2)
         logo = QLabel()
         logo.setPixmap(icon("logo", size=32).pixmap(27, 27))
         brand = QLabel(APP_NAME)
         brand.setObjectName("brand")
         top.addWidget(logo)
-        top.addSpacing(2)
+        top.addSpacing(5)
         top.addWidget(brand)
         top.addStretch()
         top.addWidget(tool("open", "打开文件夹  Ctrl+Shift+O", self.choose.emit))
         top.addWidget(tool("new", "新建文稿  Ctrl+N", self.create.emit, size=20))
+        self.collapse_button = tool("collapse", "收起侧栏  Ctrl+Shift+L", self.collapse.emit)
+        top.addWidget(self.collapse_button)
         layout.addWidget(header)
 
         tabs = QFrame()
@@ -219,13 +224,24 @@ class Sidebar(QFrame):
         for n, tab in enumerate(self.tabs):
             tab.setChecked(n == index)
             recolor(tab, bool(self.property("dark")))
-        self.setFixedWidth(340 if index == 3 else 280)
+        self.panel.setFixedWidth(340 if index == 3 else 280)
+        self.set_fraction(self._fraction)
         self.stack.setCurrentWidget((self.outline if self.outline.count() else self.empty,
                                      self.files, self.library, self.git)[index])
         self.art.setVisible(index == 0 and self.height() >= 570)
         self.viewChanged.emit(index)
 
+    def minimumSizeHint(self):
+        return self.panel.minimumSizeHint()
+
+    def set_fraction(self, fraction):
+        self._fraction = fraction
+        width = round(self.panel.width() * fraction)
+        self.setFixedWidth(width)
+        self.panel.move(width - self.panel.width(), 0)
+
     def resizeEvent(self, event):
+        self.panel.resize(self.panel.width(), self.height())
         self.art.setVisible(self.tabs[0].isChecked() and self.height() >= 570)
         super().resizeEvent(event)
 

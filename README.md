@@ -284,6 +284,7 @@ Markleaf 提交时排除 `.moye`。克隆可取回已提交的文稿和附件，
 
 ## 界面与快捷键
 
+- **收起与展开侧栏** 点击侧栏右上角的「«」收起侧栏，点击窗口左上角的「»」重新展开，也可以按 `Ctrl+Shift+L` 切换。重新展开时保留原来的面板和滚动位置。下次启动时会恢复上次关闭窗口时的收起或展开状态。
 - **阅读与专注** 在「设置」调整字体、字号、行距和版心宽度，在「视图」切换明暗主题或开启打字机模式，让当前行尽量居中。按 `F8` 隐藏工具栏和侧栏，按 `Esc` 退出专注。
 - **状态栏** 显示字数、行列或单元格位置、编码和缩放比例。悬停编码查看换行符，按住 `Ctrl` 滚动鼠标缩放，点击百分比恢复默认字号。
 - **自定义快捷键** 在「设置」中按分类浏览，滚到列表边缘可跨分类切换。支持搜索名称或组合键、筛选已修改项、提示冲突、单项或全部重置。双击或按回车录入，`Delete` 清除，`Esc` 取消。「局部操作」仅供查阅。
@@ -316,6 +317,8 @@ Markleaf 提交时排除 `.moye`。克隆可取回已提交的文稿和附件，
 
 Markleaf 基于 Python 和 PySide6 开发。建议使用 Python 3.12–3.14。Python 3.11 环境不启用 Mermaid 渲染。
 
+**在 Windows 上一键打包** 双击项目根目录的 `打包Markleaf.cmd`，等待 5 秒会依次打包 Windows 和 Linux。也可按 `1` 仅打包 Windows，按 `2` 仅打包 Linux，按 `3` 立即打包两个平台。打包窗口会保留结果或错误信息，按任意键关闭。若 Linux 打包失败，已生成的 Windows 包仍可使用，重新运行脚本按 `2` 即可单独重试。
+
 ### Linux x64
 
 便携版适用于 glibc 2.34 及以上的 Linux x86-64 桌面系统。在 Windows 或 Linux 上使用 Python 3.12 及以上版本和 pip 构建。脚本下载并校验 Linux 版 CPython，按 `requirements.txt` 获取 Linux 依赖，输出 `dist/Markleaf-Linux-x64.tar.gz`。Linux x64 主机会在打包时自动运行离屏自检。在 Windows 上构建后，可按[便携版说明](docs/Linux.md)在目标系统上自检。
@@ -333,6 +336,8 @@ python3 -m venv .venv-linux
 ```
 
 ### Windows x64
+
+打包前建议先退出 Markleaf，以便直接更新 `dist\Markleaf\Markleaf.exe`。分发时请使用 `dist\Markleaf-Windows-x64.zip`，解压后保留整个 `Markleaf` 文件夹，单独复制 EXE 无法运行。
 
 双击仓库根目录的 `启动Markleaf.cmd` 会优先运行已打包的程序。找不到程序时改用源码，首次没有虚拟环境时会创建环境并联网安装依赖。也可以在项目根目录用 PowerShell 手动运行。
 

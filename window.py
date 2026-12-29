@@ -4,8 +4,8 @@ from functools import partial
 import re
 import sys
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QPoint, Qt, QTimer, QVariantAnimation
+from PySide6.QtGui import QAction, QKeySequence, QTextCursor
 from PySide6.QtWidgets import (
     QApplication, QFrame, QLabel, QMainWindow, QMenu, QMenuBar, QSizePolicy, QStackedWidget, QSplitter,
     QToolButton, QWidget,
@@ -47,6 +47,15 @@ class Window(QMainWindow):
         self.sidebar.picked.connect(self.open_file)
         self.sidebar.theme.connect(self.toggle_theme)
         self.sidebar.help.connect(self.guide)
+        self.sidebar.collapse.connect(self.toggle_sidebar)
+        self._sidebar_slide = QVariantAnimation(self)
+        self._sidebar_slide.setDuration(200)
+        self._sidebar_slide.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        self._sidebar_slide.setStartValue(0.0)
+        self._sidebar_slide.setEndValue(1.0)
+        self._sidebar_slide.valueChanged.connect(self._slide_sidebar)
+        self._sidebar_anchors = []
+        self._sidebar_slide.finished.connect(self._sidebar_anchors.clear)
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -96,8 +105,9 @@ class Window(QMainWindow):
         header = QFrame()
         header.setObjectName("header")
         header.setFixedHeight(56)
-        bar = row(header, (13, 0, 16, 0), 4)
-        bar.addWidget(tool("panel", "显示或隐藏侧栏  Ctrl+Shift+L", self.toggle_sidebar))
+        bar = row(header, spacing=4)
+        self.expand_sidebar_button = tool("expand", "展开侧栏  Ctrl+Shift+L", self.toggle_sidebar)
+        bar.addWidget(self.expand_sidebar_button)
         self.menus = QMenuBar()
         self.menus.setNativeMenuBar(False)
         self.menus.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -299,8 +309,30 @@ class Window(QMainWindow):
             else:
                 self.editor.jump(self.headings[index][0])
 
+    def _set_sidebar_fraction(self, fraction):
+        self.sidebar.set_fraction(fraction)
+        self.sidebar.setVisible(fraction > 0)
+        self.expand_sidebar_button.setVisible(fraction == 0)
+        # Ease the menu into place before the expand button takes up its space.
+        bar = self.header.layout()
+        button_space = self.expand_sidebar_button.sizeHint().width() + bar.spacing()
+        gap = round(button_space * (1 - fraction)) if fraction else 0
+        bar.setContentsMargins(13 + gap, 0, 16, 0)
+
+    def _slide_sidebar(self, fraction):
+        self._set_sidebar_fraction(fraction)
+        self.centralWidget().layout().activate()
+        self._resize_paper()
+        for view, cursor, top in self._sidebar_anchors:
+            if view.isVisible() and cursor.document() is view.document():
+                bar = view.verticalScrollBar()
+                bar.setValue(bar.value() + view.cursorRect(cursor).top() - top)
+
     def _layout_state(self):
-        self.sidebar.setVisible(self.sidebar_on and not self.focus_mode)
+        # Startup, focus mode and direct navigation must apply immediately.
+        self._sidebar_slide.stop()
+        self._sidebar_anchors.clear()
+        self._set_sidebar_fraction(1.0 if self.sidebar_on and not self.focus_mode else 0.0)
         self.header.setVisible(not self.focus_mode)
         self.tabstrip.setVisible(not self.focus_mode)
         self.breadcrumbs.setVisible(not self.focus_mode and self.crumbs.count() > 0)
@@ -330,8 +362,26 @@ class Window(QMainWindow):
             self._resize_paper()
 
     def toggle_sidebar(self):
+        if self.focus_mode:
+            return
         self.sidebar_on = not self.sidebar_on
-        self._layout_state()
+        if not self.isVisible():
+            self._layout_state()
+            return
+        if not self.sidebar_on and self.sidebar.isAncestorOf(self.focusWidget()):
+            self.pages.currentWidget().setFocus()
+        # Anchor visible text, since Qt estimates scrollbar ranges during reflow.
+        if self._sidebar_slide.state() == QAbstractAnimation.State.Stopped:
+            for view in (self.pages.currentWidget(), self.tabs.other, self.tabs.reader):
+                bar = view.verticalScrollBar()
+                if view.isVisible() and bar.value():
+                    cursor = view.cursorForPosition(QPoint(0, 0))
+                    if bar.value() == bar.maximum():
+                        cursor.movePosition(QTextCursor.MoveOperation.End)
+                    self._sidebar_anchors.append((view, cursor, view.cursorRect(cursor).top()))
+        direction = QAbstractAnimation.Direction
+        self._sidebar_slide.setDirection(direction.Forward if self.sidebar_on else direction.Backward)
+        self._sidebar_slide.start()
 
     def toggle_focus(self):
         self.focus_mode = not self.focus_mode
