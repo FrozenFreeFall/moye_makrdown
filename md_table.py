@@ -2,15 +2,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import cache
 import re
 from unicodedata import combining, east_asian_width
 
-from markdown_it import MarkdownIt
-
-from html_markup import install as install_html
-
-_PARSER = MarkdownIt("commonmark", {"html": True}).enable("table")
-install_html(_PARSER)
 _PIPE = re.compile(r"(?<!\\)\|")
 _DIVIDER = re.compile(r"^ {0,3}(?:\|[ \t]*)?:?-+:?[ \t]*(?:\||\r?$)", re.MULTILINE)
 _CODE_OR_BREAK = re.compile(
@@ -201,6 +196,16 @@ class Table:
         return "\n".join(self._indent + "| " + " | ".join(line) + " |" for line in lines)
 
 
+@cache
+def _table_parser():
+    from markdown_it import MarkdownIt
+    from html_markup import install
+
+    md = MarkdownIt("commonmark", {"html": True}).enable("table")
+    install(md)
+    return md
+
+
 def find_tables(text: str) -> list[Table]:
     """Find standalone tables. Positions are zero-based, end is exclusive."""
     if "|" not in text or "-" not in text or not _DIVIDER.search(text):
@@ -209,7 +214,8 @@ def find_tables(text: str) -> list[Table]:
     tokens = []
     # The block pass alone distinguishes prose, fenced code and nested lists;
     # running the inline parser here would discard source escapes and cost more.
-    _PARSER.block.parse(text.replace("\r\n", "\n"), _PARSER, {}, tokens)
+    md = _table_parser()
+    md.block.parse(text.replace("\r\n", "\n"), md, {}, tokens)
     tables = []
     for token in tokens:
         if token.type != "table_open" or token.level != 0:

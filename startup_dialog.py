@@ -2,9 +2,6 @@
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QMessageBox, QRadioButton
 
-from ui import column
-
-
 SINGLE_INSTANCE = "singleInstance"
 
 
@@ -16,6 +13,8 @@ def single_instance_enabled(settings: QSettings) -> bool:
 
 class StartupDialog(QDialog):
     def __init__(self, parent):
+        from ui import column
+
         super().__init__(parent)
         self.settings = parent.settings
         self.setWindowTitle("启动设置")

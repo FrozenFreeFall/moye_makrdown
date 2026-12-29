@@ -3,7 +3,7 @@ from html import escape
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSignalBlocker, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import (
     QColor, QContextMenuEvent, QFont, QKeySequence, QPainter, QPainterPath, QPen,
     QTextBlockFormat, QTextCursor,
@@ -179,7 +179,7 @@ class Editor(SourceEdit):
         if hl.source:
             return
         # A moved or removed marker may leave a transparent format on another block.
-        if old.keys() != rows:
+        if old and old.keys() != rows:
             hl.rehighlight()
         else:
             self.document().documentLayout().documentSize()
@@ -188,7 +188,7 @@ class Editor(SourceEdit):
         self.tables.position()
         self.viewport().update()
 
-    def apply_style(self, size, dark, source, code_theme=None):
+    def configure_style(self, size, dark, source, code_theme=None):
         if source and self.tables.current:
             self.tables.to_source()
         hl = self.highlighter
@@ -202,7 +202,10 @@ class Editor(SourceEdit):
         font.setPixelSize(size)
         self.document().setDefaultFont(font)
         self.setTabStopDistance(size * 2.2)
-        hl.rehighlight()
+
+    def apply_style(self, size, dark, source, code_theme=None):
+        self.configure_style(size, dark, source, code_theme)
+        self.highlighter.rehighlight()
         self.tables.sync()
         self.update()
 
@@ -222,20 +225,23 @@ class Editor(SourceEdit):
             self.highlighter.base = base
             self.highlighter.thumbnail.cache_clear()
             self.highlighter.active = -1
-            with self.highlighter.batch_layout():
+            # Insertion and changing the line spacing both send contentsChange
+            # for the entire buffer. Index and format only the finished text.
+            doc = self.document()
+            with self.highlighter.batch_layout(), QSignalBlocker(doc):
                 self.setPlainText(text)
                 cursor = self.textCursor()
                 cursor.select(QTextCursor.SelectionType.Document)
                 fmt = QTextBlockFormat()
                 fmt.setLineHeight(self.line_distance, QTextBlockFormat.LineHeightTypes.LineDistanceHeight.value)
                 cursor.mergeBlockFormat(fmt)
-                self.document().clearUndoRedoStacks()
-                self.highlighter.rehighlight()
-            self.document().setModified(False)
-            self.verticalScrollBar().setValue(0)
+                doc.clearUndoRedoStacks()
+            self.highlighter.index_markup(self.markdown(), initial=True)
+            doc.setModified(False)
         finally:
             self._loading = False
-        self.tables.sync()
+        self.tables.sync(initial=True)
+        self.verticalScrollBar().setValue(0)
 
     def markdown(self):
         # toPlainText() silently replaces non-breaking spaces with ordinary ones.

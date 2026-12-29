@@ -64,7 +64,7 @@ class TableController(QObject):
         self.views.clear()
         self.editor.highlighter.table_pixels.clear()
 
-    def sync(self):
+    def sync(self, *, initial=False):
         """Read Markdown changes, including paste, search/replace, undo and redo."""
         if self.busy or self.editor._loading:
             return
@@ -87,13 +87,13 @@ class TableController(QObject):
                 view = self.views[i]
                 view.model = table
                 view.raw = "\n".join(lines[table.start:table.end])
-            self._layout()
+            self._layout(initial=initial)
         finally:
             self.busy = False
         self.position()
         self.selection()
 
-    def _layout(self):
+    def _layout(self, *, initial=False):
         ed = self.editor
         hl = ed.highlighter
         pixels = {}
@@ -103,7 +103,7 @@ class TableController(QObject):
             for n, height in enumerate(sizes, view.model.start):
                 pixels[n] = self._font_pixels(height, ed.line_distance)
         old, hl.table_pixels = hl.table_pixels, pixels
-        if old.keys() != pixels.keys():
+        if initial or old.keys() != pixels.keys():
             # A table may have become prose, or moved past a code fence.
             hl.rehighlight()
         elif old != pixels:

@@ -13,6 +13,7 @@ from html_context import HtmlContext
 from render import _page, parser, set_qt_page
 
 
+@lru_cache(maxsize=1)
 def _editor_parser():
     # Preserve original offsets before token normalization collapses
     # newlines in code spans and resolves entities into single characters.
@@ -32,7 +33,6 @@ def _editor_parser():
     return md
 
 
-_PARSER = _editor_parser()
 _CANDIDATE = re.compile(r"<[a-zA-Z!/]|&(?:[a-zA-Z]\w*|#\d+|#[xX][0-9a-fA-F]+);")
 
 
@@ -48,7 +48,8 @@ def _inline_ranges(text):
     """Use the same tokenizer as reading mode, excluding code and escapes."""
     ranges = []
     offset = row = 0
-    for token in _PARSER.inline.parse(text, _PARSER, {}, []):
+    md = _editor_parser()
+    for token in md.inline.parse(text, md, {}, []):
         if span := token.meta.get("source_span"):
             start, stop = span
             row += text.count("\n", offset, start)
@@ -68,7 +69,8 @@ def find_html(text):
         return rows
     lines = text.split("\n")
     tokens = []
-    _PARSER.block.parse(text, _PARSER, {}, tokens)
+    md = _editor_parser()
+    md.block.parse(text, md, {}, tokens)
     for i, token in enumerate(tokens):
         if not token.map:
             continue

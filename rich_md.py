@@ -6,14 +6,7 @@ from functools import lru_cache
 from html import escape
 import math
 import re
-from xml.etree import ElementTree
 
-from markdown_it.token import Token
-from mdit_py_plugins.dollarmath import dollarmath_plugin
-from mdit_py_plugins.footnote import footnote_plugin
-from mdit_py_plugins.front_matter import front_matter_plugin
-from mdit_py_plugins.subscript import sub_plugin
-from mdit_py_plugins.superscript import superscript_plugin
 from PySide6.QtCore import QBuffer, QIODevice, Qt
 from PySide6.QtGui import QImage, QPainter
 from PySide6.QtSvg import QSvgRenderer
@@ -39,6 +32,12 @@ def _toc_block(state, line, end, silent):
 
 
 def configure(md):
+    from mdit_py_plugins.dollarmath import dollarmath_plugin
+    from mdit_py_plugins.footnote import footnote_plugin
+    from mdit_py_plugins.front_matter import front_matter_plugin
+    from mdit_py_plugins.subscript import sub_plugin
+    from mdit_py_plugins.superscript import superscript_plugin
+
     md.options["alerts"] = True
     md.use(footnote_plugin, inline=False).use(superscript_plugin).use(sub_plugin)
     md.use(dollarmath_plugin, allow_space=False, allow_labels=False, double_inline=True)
@@ -60,6 +59,8 @@ def configure(md):
 
 
 def _enhance(state):
+    from markdown_it.token import Token
+
     for i, token in enumerate(state.tokens):
         if token.type == "alert_open":
             title = state.tokens[i + 2]
@@ -173,6 +174,8 @@ def render_png(kind, source, size, dark):
 
 @lru_cache(maxsize=32)
 def _bitmap(kind, source, size, dark):
+    from xml.etree import ElementTree
+
     if kind == "mermaid":
         import mermaid_rs
         if len(source.splitlines()) > 250 or source.count("->") > 350:

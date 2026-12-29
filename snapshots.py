@@ -1,9 +1,7 @@
 """Local save points, independent of Git and crash recovery."""
 from datetime import datetime
-from difflib import unified_diff
 from hashlib import sha256
 from pathlib import Path
-import gzip
 import os
 
 from PySide6.QtGui import QTextCursor
@@ -43,6 +41,8 @@ class History:
     def record(self, path, text):
         if not path or not self.win.settings.value("snapshots", True, type=bool):
             return
+        import gzip
+
         try:
             directory = self.folder(path)
             directory.mkdir(exist_ok=True, parents=True)
@@ -59,6 +59,9 @@ class History:
             self.win.doc_label.setToolTip(f"本地快照未写入：{error}")
 
     def show(self):
+        import gzip
+        from difflib import unified_diff
+
         w = self.win
         path = w.doc.path
         entries = self.entries(path) if path else []

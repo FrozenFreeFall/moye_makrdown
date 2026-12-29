@@ -3,16 +3,12 @@
 from __future__ import annotations
 
 from base64 import b64encode
+from functools import cache
 from html import escape
 from pathlib import Path
 import re
 from urllib.parse import unquote
 
-from markdown_it import MarkdownIt
-from markdown_it.renderer import RendererHTML
-from markdown_it.token import Token
-from mdit_py_plugins.deflist import deflist_plugin
-from mdit_py_plugins.gfm_autolink import gfm_autolink_plugin
 from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QFontMetricsF, QImage, QImageReader, QPageLayout, QPageSize, QPdfWriter,
@@ -23,7 +19,6 @@ from shiboken6 import isValid
 
 from code_syntax import CODE_FAMILIES, CODE_PADDING, code_font_size, code_tokens, language_label, number_prefix
 from html_context import HtmlContext, mail_url, web_url
-from html_markup import install as install_html
 from code_themes import CodeTheme, resolve_theme
 from rich_md import MARK_INK, MARK_PAPER, configure, index_headings, picture
 from storage import atomic_write
@@ -57,6 +52,8 @@ def image_width(title):
 
 
 def _table_breaks(state):
+    from markdown_it.token import Token
+
     # 在 text_join 合并反斜线转义和实体之前，只识别表格里的普通文本。
     for i, token in enumerate(state.tokens):
         if token.type not in ("th_open", "td_open"):
@@ -79,9 +76,25 @@ def _table_breaks(state):
         cell.children = children
 
 
-def parser(*, page=False) -> MarkdownIt:
+@cache
+def _page_renderer():
+    from markdown_it.renderer import RendererHTML
+
+    class PageRenderer(_PageRules, RendererHTML):
+        pass
+
+    return PageRenderer
+
+
+def parser(*, page=False):
+    from markdown_it import MarkdownIt
+    from markdown_it.renderer import RendererHTML
+    from mdit_py_plugins.deflist import deflist_plugin
+    from mdit_py_plugins.gfm_autolink import gfm_autolink_plugin
+    from html_markup import install as install_html
+
     options = {"html": True, "breaks": True, "tasklists": True}
-    md = MarkdownIt("commonmark", options, renderer_cls=_Renderer if page else RendererHTML)
+    md = MarkdownIt("commonmark", options, renderer_cls=_page_renderer() if page else RendererHTML)
     md.enable(["table", "strikethrough"])
     md.core.ruler.before("text_join", "table_breaks", _table_breaks)
     md.use(gfm_autolink_plugin).use(deflist_plugin)
@@ -150,7 +163,7 @@ def _image(src: str, base: Path, max_width: int, requested=None) -> tuple[str, i
     return f"data:image/png;base64,{data}", size.width()
 
 
-class _Renderer(RendererHTML):
+class _PageRules:
     def table_open(self, tokens, idx, options, env):
         if env["qt"]:
             tokens[idx].attrSet("width", "100%")

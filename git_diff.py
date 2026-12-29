@@ -1,7 +1,6 @@
 """File history and aligned, read-only comparisons for local Markdown documents."""
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from difflib import SequenceMatcher
+from functools import cache
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
@@ -15,14 +14,19 @@ from PySide6.QtWidgets import (
 from storage import Document, _decode, _normalize, atomic_write
 
 
-WORKERS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="moye-git")
 NAMES = {"A": "新增", "M": "修改", "D": "删除", "R": "重命名", "U": "冲突"}
 ROLE = Qt.ItemDataRole.UserRole
 
 
+@cache
+def _workers():
+    from concurrent.futures import ThreadPoolExecutor
+    return ThreadPoolExecutor(max_workers=4, thread_name_prefix="moye-git")
+
+
 def background(owner, operation, done, failed):
     """Never call Qt objects from a worker. Deleting owner drops the timer callback."""
-    future = WORKERS.submit(operation)
+    future = _workers().submit(operation)
 
     def check():
         if not future.done():
@@ -80,6 +84,8 @@ class Hunk:
 
 def align(left, right):
     """Pad the shorter side of each edit. Keep source offsets for exact reverts."""
+    from difflib import SequenceMatcher
+
     old, new = left.splitlines(True), right.splitlines(True)
     hunks, columns = [], [[], []]
     width = len(str(max(len(old), len(new))))

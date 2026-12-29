@@ -21,6 +21,7 @@ PREFIX = re.compile(
     r"^(?P<space>[ \t]*)(?:(?P<quote>>(?:[ \t]*>)*)|"
     r"(?P<num>\d{1,9})(?P<dot>[.)])|(?P<bullet>[-+*])(?:[ \t]+\[(?P<task>[ xX])\])?)[ \t]+"
 )
+_POSSIBLE_MARKUP = re.compile(r"^[ \t]*(?:[-+>#|]|\d{1,9}[.)])|[`*_~^=\[]")
 INLINE = re.compile(
     r"(?<!\\)(?:"
     r"(?P<code>`+)(?P<literal>[^`\n]+?)(?P=code)|"
@@ -249,10 +250,12 @@ class MarkdownHighlighter(QSyntaxHighlighter):
     def _refresh_markup(self, _position, removed, added):
         if not (removed or added):
             return
-        text = self.document().toRawText().replace("\u2029", "\n")
+        self.index_markup(self.document().toRawText().replace("\u2029", "\n"))
+
+    def index_markup(self, text, *, initial=False):
         old, self.formulas = self.formulas, find_formulas(text)
         old_html, self.html.rows = self.html.rows, find_html(text)
-        if not self.source or old_html or self.html.rows:
+        if not initial and (not self.source or old_html or self.html.rows):
             # Editing either delimiter can change the presentation of untouched rows.
             for row in old.keys() | self.formulas.keys() | old_html.keys() | self.html.rows.keys():
                 if old.get(row) != self.formulas.get(row) or old_html.get(row) != self.html.rows.get(row):
@@ -276,11 +279,11 @@ class MarkdownHighlighter(QSyntaxHighlighter):
                     start = n + 1
                     language = language_name(match[2])
                 elif previous and not state:
-                    self._format_fence(fences, lines, start, n, language)
+                    self._format_fence(fences, lines, start, n, language, initial)
             if state:
                 # A final newline creates an extra Qt paragraph, not a line of code.
                 end = len(lines) - int(not lines[-1])
-                self._format_fence(fences, lines, start, end, language)
+                self._format_fence(fences, lines, start, end, language, initial)
         self._fences = fences
 
     def code_position(self, row):
@@ -295,7 +298,7 @@ class MarkdownHighlighter(QSyntaxHighlighter):
     def code_number(self, row):
         return self.code_position(row)[0]
 
-    def _format_fence(self, fences, lines, start, end, language):
+    def _format_fence(self, fences, lines, start, end, language, initial):
         self._code_ranges.append((start - 1, end - start))
         self.max_code_lines = max(self.max_code_lines, end - start)
         code = "\n".join(lines[start:end])
@@ -314,7 +317,8 @@ class MarkdownHighlighter(QSyntaxHighlighter):
             data = block.userData()
             if spans != (data.spans if data else None):
                 block.setUserData(_CodeStyle(spans) if spans else None)
-                self.rehighlightBlock(block)
+                if not initial:
+                    self.rehighlightBlock(block)
             block = block.next()
 
     def picture(self, line):
@@ -356,6 +360,8 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         self.paper = "#30373b" if dark else "#f4f6f7"
         self.tint = "#263c39" if dark else "#edf7f4"
         self.literal = "#ffbc9f" if dark else "#aa4d33"
+        self.body_formats = [font_format(size, self.ink, mono=mono) for mono in (False, True)]
+        self.marker_formats = [font_format(size, self.muted, mono=mono) for mono in (False, True)]
         self.hidden = font_format(1, "transparent")
         self.hidden.setFontStretch(1)
 
@@ -414,9 +420,12 @@ class MarkdownHighlighter(QSyntaxHighlighter):
             return
         size = self.size
         active = self.source or row == self.active
-        plain = font_format(size, self.ink, mono=self.source)
-        marker = font_format(size, self.muted, mono=self.source)
-        delimiter = marker if active else self.hidden
+        plain = self.body_formats[self.source]
+        if (previous <= 0 and not state and row not in self.formulas
+                and not _POSSIBLE_MARKUP.search(line)):
+            self.setFormat(0, units(line), plain)
+            return
+        delimiter = self.marker_formats[self.source] if active else self.hidden
         # Most lines contain only BMP characters and need no conversion.
         offsets = None
         if len(line) != units(line):
@@ -486,6 +495,8 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         elif prefix:
             start = prefix.end()
             indent = len(prefix["space"])
+            # Quotes and tasks modify their base format, never the shared body style.
+            plain = QTextCharFormat(plain)
             if prefix["quote"]:
                 plain.setForeground(QColor(self.quote))
             if prefix["task"] in ("x", "X"):

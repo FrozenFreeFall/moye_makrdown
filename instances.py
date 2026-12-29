@@ -1,7 +1,6 @@
 """Forward Explorer launches to a running Markleaf in the same local profile."""
 from collections import deque
 import json
-import os
 from pathlib import Path
 import re
 import sys
@@ -11,11 +10,7 @@ from PySide6.QtCore import QLockFile, QTimer, Qt
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
 
-
-# One newline-terminated JSON array per launch. This accommodates a full
-# Windows command line, including escaped control characters in filenames.
-_LIMIT = 256 * 1024
-_TIMEOUT = 15000
+from early_open import MESSAGE_LIMIT, TIMEOUT, launch_message
 
 
 def _lock(path):
@@ -25,9 +20,7 @@ def _lock(path):
 
 
 def _forward(name, pid, paths):
-    message = json.dumps([os.path.abspath(p) for p in paths], ensure_ascii=False).encode() + b"\n"
-    if len(message) > _LIMIT:
-        raise OSError("一次打开的文件过多，请分批打开。")
+    message = launch_message(paths)
     socket = QLocalSocket()
     socket.connectToServer(name)
     if not socket.waitForConnected(1000):
@@ -39,10 +32,10 @@ def _forward(name, pid, paths):
     if socket.write(message) != len(message):
         raise OSError("未能将文稿路径发送到已有窗口。")
     while socket.bytesToWrite():
-        if not socket.waitForBytesWritten(_TIMEOUT) and socket.bytesToWrite():
+        if not socket.waitForBytesWritten(TIMEOUT) and socket.bytesToWrite():
             raise OSError("向已有窗口发送文稿路径超时。")
     if not socket.bytesAvailable():
-        socket.waitForReadyRead(_TIMEOUT)
+        socket.waitForReadyRead(TIMEOUT)
     if bytes(socket.read(1)) != b"1":
         raise OSError("已有窗口未确认收到请求，请检查该窗口后重试。")
     socket.disconnectFromServer()
@@ -122,23 +115,36 @@ class LaunchServer(QLocalServer):
     def _accept(self):
         while self.hasPendingConnections():
             socket = self.nextPendingConnection()
-            socket.setReadBufferSize(_LIMIT + 1)
+            socket.setReadBufferSize(MESSAGE_LIMIT + 1)
             socket.disconnected.connect(socket.deleteLater)
             timeout = QTimer(socket, singleShot=True)
             # Accepted sockets may lack a Python slot wrapper for abort() on Linux.
             timeout.timeout.connect(lambda s=socket: s.abort())
-            timeout.start(_TIMEOUT)
+            timeout.start(TIMEOUT)
             socket.readyRead.connect(lambda s=socket: self._read(s))
             self._read(socket)
 
     def _read(self, socket):
-        if socket.bytesAvailable() > _LIMIT:
+        if socket.bytesAvailable() > MESSAGE_LIMIT:
             socket.abort()
             return
         if not socket.canReadLine():
             return
+        line = bytes(socket.readLine())
+        if line == b"?\n":
+            # A lightweight Windows client asks before sending any files.
+            # Reading the setting here also picks up live mode changes.
+            from startup_dialog import single_instance_enabled
+            live = set(QApplication.topLevelWidgets())
+            window = next((w for w in self.windows if w in live and w.isVisible()), None)
+            if window and single_instance_enabled(window.settings):
+                socket.write(b"1")
+                socket.flush()
+            else:
+                socket.disconnectFromServer()
+            return
         try:
-            paths = json.loads(bytes(socket.readLine()).decode("utf-8"))
+            paths = json.loads(line.decode("utf-8"))
             if not isinstance(paths, list) or not all(
                     isinstance(p, str) and "\0" not in p and Path(p).is_absolute() for p in paths):
                 raise ValueError

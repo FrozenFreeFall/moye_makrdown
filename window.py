@@ -1,6 +1,6 @@
 """Window layout, keyboard commands and views shared by all documents."""
 from bisect import bisect_right
-from functools import partial
+from functools import cached_property, partial
 import re
 import sys
 
@@ -24,6 +24,40 @@ from rich_md import heading_title
 from ui import Sidebar, column, recolor, row, stylesheet, tool
 
 
+# Plain ATX headings need no inline parsing. Fall back to Markdown for block
+# contexts (including lists, fences, Setext headings and TOCs) or rich titles.
+_COMPLEX_BLOCK = re.compile(r"(?m)^[ \t]*(?:[<>:\[|=+-]|\d+[.)]\s|\*\s|`{3}|~{3}|\$\$)")
+_ATX = re.compile(r"(?m)^ {0,3}(#{1,6})(?=[ \t]|$)(.*)$")
+_RICH_TITLE = re.compile(r"[\\`*_#\[<&~^=$\x00]")
+
+
+def _plain_headings(text):
+    if _COMPLEX_BLOCK.search(text):
+        return None
+    headings = []
+    row = pos = 0
+    for match in _ATX.finditer(text):
+        title = match[2].strip()
+        if _RICH_TITLE.search(title):
+            return None
+        row += text.count("\n", pos, match.start())
+        pos = match.end()
+        headings.append((row, len(match[1]), title or "未命名标题"))
+    return headings
+
+
+def _outline_tokens(state):
+    # Keep the block parser's source positions and reference definitions.
+    # Footnotes can move headings, so let that plugin see the full document.
+    if not state.env.get("outline_only") or "footnotes" in state.env:
+        return
+    state.tokens = [
+        token for i, token in enumerate(state.tokens)
+        if token.type in ("heading_open", "heading_close", "moye_toc") or "heading" in token.meta
+        or (token.type == "inline" and i and state.tokens[i-1].type == "heading_open")
+    ]
+
+
 class Window(QMainWindow):
     def __init__(self, settings):
         super().__init__()
@@ -36,7 +70,6 @@ class Window(QMainWindow):
         self.focus_mode = False
         self.sidebar_on = settings.value("sidebar", True, type=bool)
         self.headings = []
-        self.markdown_parser = parser()
         self.setWindowIcon(icon("logo", size=64))
         self.editor = Editor()
         self.reader = Reader()
@@ -94,7 +127,6 @@ class Window(QMainWindow):
         self.editor.cursorPositionChanged.connect(self.position_changed)
         self.editor.tables.activeChanged.connect(self.position_changed)
         self.editor.zoomRequested.connect(self.zoom)
-        self.update_theme()
         self._layout_state()
         screen = QApplication.primaryScreen().availableGeometry()
         self.resize(min(1200, int(screen.width()*.89)), min(860, int(screen.height()*.88)))
@@ -281,19 +313,32 @@ class Window(QMainWindow):
             if self.sidebar.outline.currentRow() != active:
                 self.sidebar.outline.setCurrentRow(active)
 
-    def analyze(self):
-        text = self.editor.markdown()
-        characters = len(re.findall(r"[^\W_]", text))
-        self.count.setText(f"{characters:,} 字")
-        headings = []
+    @cached_property
+    def markdown_parser(self):
+        md = parser()
+        md.core.ruler.after("block", "outline", _outline_tokens)
+        return md
+
+    def _outline(self, text):
         toc_rows = set()
-        tokens = self.markdown_parser.parse(text)
+        headings = _plain_headings(text)
+        if headings is not None:
+            return headings, toc_rows
+        headings = []
+        tokens = self.markdown_parser.parse(text, {"outline_only": True})
         for i, token in enumerate(tokens):
             if token.type == "heading_open" or "heading" in token.meta:
                 label = heading_title(tokens, i)
                 headings.append((token.map[0], int(token.tag[1]), label or "未命名标题"))
             elif token.type == "moye_toc" and token.level == 0:
                 toc_rows.add(token.map[0])
+        return headings, toc_rows
+
+    def analyze(self):
+        text = self.editor.markdown()
+        characters = len(re.findall(r"[^\W_]", text))
+        self.count.setText(f"{characters:,} 字")
+        headings, toc_rows = self._outline(text)
         self.editor.set_tocs(toc_rows, headings)
         if headings != self.headings:
             self.headings = headings
@@ -457,12 +502,7 @@ class Window(QMainWindow):
                                 code_theme=self.code_theme, html_context=self.editor.html_context)
             scroll.setValue(round(ratio * scroll.maximum()))
 
-    def set_mode(self, mode):
-        self.editor.tables.to_source()
-        old = self.pages.currentWidget().verticalScrollBar()
-        ratio = old.value() / max(old.maximum(), 1)
-        if mode == 2:
-            self.find.reset()
+    def _select_mode(self, mode):
         self.mode = mode
         self.position.setVisible(mode != 2)
         self.pages.setCurrentIndex(1 if mode == 2 else 0)
@@ -471,6 +511,14 @@ class Window(QMainWindow):
             recolor(b, self.dark)
         for action in self.edit_actions:
             action.setEnabled(mode != 2)
+
+    def set_mode(self, mode):
+        self.editor.tables.to_source()
+        old = self.pages.currentWidget().verticalScrollBar()
+        ratio = old.value() / max(old.maximum(), 1)
+        if mode == 2:
+            self.find.reset()
+        self._select_mode(mode)
         self.refresh_page()
         page = self.pages.currentWidget()
         scroll = page.verticalScrollBar()

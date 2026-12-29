@@ -19,7 +19,7 @@ if (Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.Pa
     Write-Host 'The editor is running. Keeping its installation intact and updating the portable ZIP.'
 }
 & $python -m PyInstaller --noconfirm --onedir --windowed --name $name --distpath $outputRoot `
-    --icon assets/markleaf.ico --version-file assets/markleaf.version `
+    --icon assets/markleaf.ico --version-file assets/markleaf.version --runtime-hook early_open.py `
     --add-data ".venv/Lib/site-packages/spellchecker/resources/en.json.gz:spellchecker/resources" `
     --copy-metadata latex2mathml --collect-data ziamath --collect-data ziafont --collect-data latex2mathml --collect-data docx `
     --add-data "assets/markleaf.ico:assets" --add-data "assets/markdown.ico:assets" --log-level WARN main.py

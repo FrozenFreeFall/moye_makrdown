@@ -50,6 +50,42 @@ class EditorTests(unittest.TestCase):
         self.win.load(Document("# 标题\n~~~py\n# 代码\n~~~\n\n小节\n---"))
         self.assertEqual(self.win.headings, [(0, 1, "标题"), (5, 2, "小节")])
 
+    def test_bulk_load_indexes_and_formats_once(self):
+        text = ("# 一段标题\n\n普通文字 😀\n\n" * 500) + "~~~py\nx = 1\n~~~\n"
+        hl = self.editor.highlighter
+        with patch.object(hl, "index_markup", wraps=hl.index_markup) as index, \
+                patch.object(hl, "highlightBlock", wraps=hl.highlightBlock) as highlight:
+            self.win.load(Document(text))
+            index.assert_called_once()
+            self.assertEqual(highlight.call_count, self.editor.document().blockCount())
+        self.assertFalse(self.editor.document().isUndoAvailable())
+        self.assertEqual(hl.code_number(2001), 1)
+        self.editor.insertPlainText("输入")
+        self.editor.undo()
+        self.assertEqual(self.editor.markdown(), text)
+        self.assertFalse(self.win.dirty)
+
+    def test_fast_outline_matches_reader_and_preserves_spelling_tokens(self):
+        from render import parser
+        from rich_md import heading_title
+
+        md = parser()
+        for text in (
+                "# 简介\n\n文字 **加粗**\n  ## 第二节 😀\n###\n",
+                "# **重点** 和 [链接][ref]\n\n[ref]: page.md\n\n[TOC]",
+                "---\ntitle: md\n---\n\n> # 引用\n\n- ## 项目\n\n章节\n===",
+                "~~~md\n# 例子\n~~~\n<h2>标题</h2>\n\n# 结尾 ###",
+                "引用[^1]\n\n[^1]: ## 脚注标题\n\n# 正文",
+        ):
+            with self.subTest(text=text):
+                tokens = md.parse(text)
+                headings = [(t.map[0], int(t.tag[1]), heading_title(tokens, i) or "未命名标题")
+                            for i, t in enumerate(tokens) if t.type == "heading_open" or "heading" in t.meta]
+                rows = {t.map[0] for t in tokens if t.type == "moye_toc" and t.level == 0}
+                self.assertEqual(self.win._outline(text), (headings, rows))
+        tokens = self.win.markdown_parser.parse("~~~py\nx = 1\n~~~")
+        self.assertEqual(tokens[0].type, "fence")
+
     def test_switch_preserves_buffer_and_undo(self):
         self.win.new()
         self.editor.insertPlainText("第一行\n😀\u00a0第二行\n")

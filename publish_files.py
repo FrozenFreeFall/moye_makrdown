@@ -10,7 +10,6 @@ import re
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
-from lxml import etree
 from PySide6.QtCore import QBuffer, QIODevice
 from PySide6.QtGui import QColor, QImage, QPainter, QTextDocument
 
@@ -19,6 +18,8 @@ from storage import atomic_write
 
 
 def _parts(text, base, title, css="", *, code_theme=None, html_context=None):
+    from lxml import etree
+
     document, _ = _page(text, base, title, css=css, code_theme=code_theme, html_context=html_context)
     body = document.split("<body>", 1)[1].rsplit("</body>", 1)[0]
     styles = document.split("<style>", 1)[1].split("</style>", 1)[0]
@@ -74,6 +75,8 @@ def export_png(dest, text, base, title, *, css="", width=900, code_theme=None, h
 
 
 def export_epub(dest, text, base, title, *, css="", code_theme=None, html_context=None):
+    from lxml import etree
+
     article, styles = _parts(text, base, title, css, code_theme=code_theme, html_context=html_context)
     title = escape(title)
     ident = "urn:uuid:" + str(uuid4())

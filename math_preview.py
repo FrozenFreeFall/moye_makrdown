@@ -38,6 +38,7 @@ def _preview(source, display, size, dark):
     return image, width * scale, height * scale
 
 
+@lru_cache(maxsize=1)
 def _editor_parser():
     md = parser()
     # Inline tokens normally have no source coordinates. Record them while the
@@ -56,12 +57,10 @@ def _editor_parser():
     return md
 
 
-_PARSER = _editor_parser()
-
-
 @lru_cache(maxsize=128)
 def _inline_spans(text):
-    tokens = _PARSER.inline.parse(text, _PARSER, {}, [])
+    md = _editor_parser()
+    tokens = md.inline.parse(text, md, {}, [])
     return tuple((*t.meta["span"], t.content.strip(), t.markup)
                  for t in tokens if "span" in t.meta)
 
@@ -73,7 +72,8 @@ def find_formulas(text):
         return rows
     lines = text.split("\n")
     tokens = []
-    _PARSER.block.parse(text, _PARSER, {}, tokens)
+    md = _editor_parser()
+    md.block.parse(text, md, {}, tokens)
     for i, token in enumerate(tokens):
         if not token.map:
             continue

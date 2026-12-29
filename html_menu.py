@@ -1,13 +1,6 @@
 """Menu-only HTML authoring commands for the main, compact and context menus."""
-from markdown_it.common.html_re import HTML_TAG_RE
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import QInputDialog, QMenu, QMessageBox
-
-from html_edit import HtmlEdit, text_index
-from html_media_dialog import MediaDialog
-from html_structure_dialog import StructureDialog
-from html_style_dialog import StyleDialog
-from html_table_edit import change_span
 
 
 _COLORS = (("红色", "red"), ("橙色", "orange"), ("黄色", "yellow"), ("绿色", "green"),
@@ -22,6 +15,17 @@ class HtmlMenu(QMenu):
         window.menus.addMenu(self)
         self.menuAction().setProperty("menuOnly", True)
         window.edit_actions.append(self.menuAction())
+        self.aboutToShow.connect(self._populate)
+
+    def actions(self):
+        # The command palette can enumerate this menu before it is opened.
+        self._populate()
+        return super().actions()
+
+    def _populate(self):
+        if not self.isEmpty():
+            return
+        from html_edit import HtmlEdit
 
         images = self.addMenu("图片")
         for title, kind in (("插入图片…", "img"), ("响应式图片…", "picture"), ("图片与图注…", "figure")):
@@ -100,7 +104,10 @@ class HtmlMenu(QMenu):
         self._css(self.addMenu("CSS 样式"))
 
     def _action(self, menu, title, command, *args, **kwargs):
+        from html_edit import HtmlEdit
+
         action = menu.addAction(title)
+        action.setEnabled(self.win.mode != 2)
 
         def run():
             if self.win.mode != 2 and not self.win.editor.isReadOnly():
@@ -111,10 +118,14 @@ class HtmlMenu(QMenu):
         return action
 
     def _tags(self, menu, tags):
+        from html_edit import HtmlEdit
+
         for title, name in tags:
             self._action(menu, f"{title}（{name}）", HtmlEdit.format, name)
 
     def _media(self, edit, kind):
+        from html_media_dialog import MediaDialog
+
         tag = edit.find(kind) if kind in ("img", "audio", "video", "source") else None
         dialog = MediaDialog(self.win, kind, base=self.win.editor.highlighter.base,
                              attrs=tag.attrs if tag else None, text="" if tag else edit.text)
@@ -126,6 +137,11 @@ class HtmlMenu(QMenu):
         dialog.deleteLater()
 
     def _structure(self, edit, kind):
+        from markdown_it.common.html_re import HTML_TAG_RE
+        from html_edit import text_index
+        from html_structure_dialog import StructureDialog
+        from html_table_edit import change_span
+
         if kind in ("colspan", "rowspan") and (cell := edit.find("td", "th")):
             columns = kind == "colspan"
             label = "列" if columns else "行"
@@ -166,6 +182,8 @@ class HtmlMenu(QMenu):
         dialog.deleteLater()
 
     def _custom(self, edit, section):
+        from html_style_dialog import StyleDialog
+
         initial = edit.styles()
         dialog = StyleDialog(self.win, initial, section)
         if dialog.exec() and dialog.styles() != initial:
@@ -173,6 +191,8 @@ class HtmlMenu(QMenu):
         dialog.deleteLater()
 
     def _presets(self, menu, label, key, choices):
+        from html_edit import HtmlEdit
+
         group = menu.addMenu(label)
         for title, value in choices:
             action = self._action(group, title, HtmlEdit.style, key, value)
@@ -185,6 +205,8 @@ class HtmlMenu(QMenu):
         return group
 
     def _css(self, css):
+        from html_edit import HtmlEdit
+
         self._presets(css, "字体", "font-family", (("微软雅黑", "Microsoft YaHei"), ("宋体", "SimSun"),
                       ("楷体", "KaiTi"), ("黑体", "SimHei"), ("等宽字体", "monospace")))
         self._presets(css, "字号", "font-size", [(f"{n}px", f"{n}px") for n in (12, 14, 16, 18, 20, 24, 28, 32, 40, 48)])

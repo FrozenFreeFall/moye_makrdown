@@ -12,11 +12,19 @@ import unittest
 def _probe():
     # Only a process that creates windows will enter the GUI event loop.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    root = Path(sys.argv.pop(1))
+    role = sys.argv.pop(1)
+    if sys.platform == "win32" and role in ("forward", "multiple"):
+        from early_open import forward_if_running
+        accepted = forward_if_running(sys.argv[1:], root / "data")
+        if accepted != (role == "forward") or "PySide6" in sys.modules:
+            raise AssertionError("The lightweight client did not respect the current launch mode")
+        if accepted:
+            return 0
+
     import main
     from PySide6.QtCore import QTimer
 
-    root = Path(sys.argv.pop(1))
-    role = sys.argv.pop(1)
     main._data_directory = lambda: root / "data"
     if sys.platform == "win32":
         import md_association

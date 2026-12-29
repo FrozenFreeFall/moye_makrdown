@@ -1,9 +1,7 @@
 """Shared, source-preserving code highlighting for the editor and exports."""
 from functools import lru_cache
 
-from pygments.lexers import get_lexer_by_name
 from pygments.token import Comment, Keyword, Name, Number, Operator, String
-from pygments.util import ClassNotFound
 
 
 CODE_FAMILIES = ("Consolas", "monospace")
@@ -75,6 +73,9 @@ def language_label(info: str) -> str:
 
 @lru_cache(maxsize=64)
 def _lexer(language):
+    from pygments.lexers import get_lexer_by_name
+    from pygments.util import ClassNotFound
+
     try:
         return get_lexer_by_name(language, stripnl=False, ensurenl=False)
     except (ClassNotFound, ImportError):

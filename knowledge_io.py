@@ -12,8 +12,6 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
-from markdown_it import MarkdownIt
-
 from knowledge_index import Index, frontmatter, inspect_page
 from page_links import rewrite_links
 from page_store import EXTENSIONS, _ATTACHMENTS, _IMAGES, _safe_child, _title, _unsafe
@@ -164,6 +162,8 @@ def _retarget(root, edit, text, origin, dest, copies):
 
 def _chapter(text, name):
     """Reserve level one for the collection. Ignore literal headings in fences."""
+    from markdown_it import MarkdownIt
+
     lines = text.split("\n")
     headings = [t for t in MarkdownIt("commonmark", {"html": False}).parse(text)
                 if t.type == "heading_open" and t.level == 0]
@@ -201,6 +201,8 @@ def merge_pages(store, paths, title):
 
 
 def split_pages(store, path, level):
+    from markdown_it import MarkdownIt
+
     with store._edit() as edit:
         path = store._node(path)
         folder = store._folder(path)

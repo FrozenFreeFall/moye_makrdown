@@ -1,14 +1,10 @@
 """Adjust local Markdown destinations without reformatting the document."""
+from functools import cache
 import os
 from pathlib import Path
 import re
 from urllib.parse import quote, unquote
 
-from markdown_it import MarkdownIt
-from markdown_it.helpers import parseLinkDestination
-
-
-_PARSER = MarkdownIt("commonmark", {"html": False}).enable("table")
 _DESTINATION = re.compile(
     r"(?<!\\)\[(?:\\.|[^\[\]\\])*\]\([ \t]*|^ {0,3}\[(?:\\.|[^\[\]\\])+\]:[ \t]*"
 )
@@ -17,6 +13,8 @@ _MARKUP = re.compile(r'^[ \t]*(?:(?:"[^"]*"|\'[^\']*\'|\([^)]*\))[ \t]*)?\)')
 
 
 def _rewrite_line(line, old, new, resolve):
+    from markdown_it.helpers import parseLinkDestination
+
     code = [match.span() for match in _CODE.finditer(line)] if "`" in line else []
     pieces, start = [], 0
     for match in _DESTINATION.finditer(line):
@@ -49,12 +47,18 @@ def _rewrite_line(line, old, new, resolve):
     return "".join([*pieces, line[start:]])
 
 
+@cache
+def _parser():
+    from markdown_it import MarkdownIt
+    return MarkdownIt("commonmark", {"html": False}).enable("table")
+
+
 def rewrite_links(text, old, new, resolve):
     """resolve(old_target) returns an absolute new target, or None to leave it alone."""
     if "](" not in text and "]:" not in text:
         return text
     skip = set()
-    for token in _PARSER.parse(text):
+    for token in _parser().parse(text):
         if token.type in ("fence", "code_block", "html_block") and token.map:
             skip.update(range(*token.map))
     return "".join(
