@@ -125,6 +125,7 @@
       box-shadow: inset 0 1px #ffffff26, 0 4px 8px #12463514, 0 8px 24px #1166501a;
     }
     .primary svg { width: 18px; height: 18px }
+    .secondary svg { width: 1.45em; height: 1.45em }
     .secondary { color: var(--ink); border: 1px solid #54716352; background: var(--glass);
       box-shadow: 0 2px 4px #2a443307 }
     .action:hover { transform: translateY(-2px); box-shadow: 0 6px 18px #133a2824 }
@@ -329,7 +330,7 @@
       .seal { font-size: .19em }
       .tagline { font-size: clamp(14px, 4.15vw, 20px); letter-spacing: .01em; margin-top: 14px }
       .actions { gap: 10px; margin-top: 26px }
-      .action { height: 47px; padding-inline: clamp(11px, 4vw, 23px); font-size: 14px; gap: 8px; border-radius: 10px }
+      .action { height: 47px; padding-inline: clamp(7px, 10vw - 25px, 23px); font-size: 14px; gap: 7px; border-radius: 10px }
       .primary svg { width: 15px; height: 15px }
       .meta { font-size: 12px; margin-top: 13px; gap: 9px }
       .scenery {
@@ -380,6 +381,12 @@
       <path fill="currentColor" stroke="none" d="M12 .6C5.6.6.4 5.8.4 12.2c0 5.1 3.3 9.5 7.9 11 .6.1.8-.3.8-.6v-2.2c-3.2.7-3.9-1.4-3.9-1.4-.5-1.4-1.3-1.7-1.3-1.7-1.1-.7.1-.7.1-.7 1.1.1 1.7 1.2 1.7 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.7-1.6-2.5-.3-5.2-1.3-5.2-5.7 0-1.3.4-2.3 1.2-3.1-.2-.3-.6-1.5.1-3.1 0 0 .9-.3 3.2 1.2a11 11 0 0 1 5.8 0c2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.8.1 3.1a4.6 4.6 0 0 1 1.2 3.1c0 4.4-2.7 5.4-5.3 5.7.4.4.8 1.1.8 2.2v3.2c0 .3.2.7.8.6 4.6-1.5 7.9-5.9 7.9-11C23.6 5.8 18.4.6 12 .6Z"/>
     </symbol>
     <symbol id="win" viewBox="0 0 20 20"><path fill="currentColor" stroke="none" d="M0 0h9.25v9.25H0zM10.75 0H20v9.25h-9.25zM0 10.75h9.25V20H0zm10.75 0H20V20h-9.25z"/></symbol>
+    <symbol id="linux" viewBox="0 0 24 24">
+      <g fill="currentColor" stroke="none">
+        <path fill-rule="evenodd" d="M12 1c-3.4 0-4.9 2.5-4.9 6.2 0 2.6-4.8 6-3.9 10.1l2.9-1c.5-2.8 2.3-5.2 3.2-6.6l2.6 1.4 2.9-1.4c1 1.5 2.7 3.9 3.2 6.6l2.9 1C21.8 13 17 9.8 17 7.2 17 3.4 15.3 1 12 1ZM8.6 6.8a1.4 1.85 0 1 0 2.8 0 1.4 1.85 0 1 0-2.8 0Zm4 0a1.4 1.85 0 1 0 2.8 0 1.4 1.85 0 1 0-2.8 0Z"/>
+        <path d="M9 8.8 12 7.4l3 1.4-3 1.5zM6 15c-1.4 0-1.4 2.6-3.5 2.6L1 20.7l6.4 2.1c1.2.4 2-.4 2.5-1.3a14 14 0 0 0 4.2 0c.5.9 1.3 1.7 2.5 1.3l6.4-2.1-1.5-3.1C19.4 17.6 19.4 15 18 15c-1.2 0-2 2.5-3.9 4.6a10 10 0 0 1-4.2 0C8 17.5 7.2 15 6 15Z"/>
+      </g>
+    </symbol>
     <symbol id="out" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
     <symbol id="book" viewBox="0 0 24 24"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1Zm0 0v14"/></symbol>
     <symbol id="edit" viewBox="0 0 24 24"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M9 15l1-4 8-8a2.12 2.12 0 0 1 3 3l-8 8-4 1ZM16 5l3 3"/></symbol>
@@ -422,14 +429,14 @@
         <a class="action primary" href="https://github.com/FrozenFreeFall/moye_makrdown/releases/latest/download/Markleaf-Windows-x64.zip">
           <svg aria-hidden="true"><use href="#win"/></svg>下载 Windows 版
         </a>
-        <a class="action secondary" href="#features">
-          <svg aria-hidden="true"><use href="#book"/></svg>功能指南
+        <a class="action secondary" href="https://github.com/FrozenFreeFall/moye_makrdown/releases/latest/download/Markleaf-Linux-x64.tar.gz">
+          <svg aria-hidden="true"><use href="#linux"/></svg>下载 Linux 版
         </a>
       </div>
       <div class="meta">
         <a href="https://github.com/FrozenFreeFall/moye_makrdown/releases/latest">v1.0.0</a><i></i>
         <span>x64 便携版</span><i></i>
-        <a class="inline" href="https://github.com/FrozenFreeFall/moye_makrdown#linux-x64">Linux 构建指南<svg class="external" aria-hidden="true"><use href="#out"/></svg></a>
+        <a class="inline" href="#features"><svg aria-hidden="true"><use href="#book"/></svg>功能指南</a>
       </div>
     </section>
 
@@ -783,8 +790,8 @@
           <p>下载 <a href="https://github.com/FrozenFreeFall/moye_makrdown/releases/latest/download/Markleaf-Windows-x64.zip">Windows x64 便携版</a>，完整解压并保留 _internal 文件夹。双击 Markleaf.exe，按 F1 可以随时查看内置指南。</p>
         </details>
         <details>
-          <summary>可以在 Linux 上使用吗？</summary>
-          <p>可以从源码运行，也可以自行构建便携包。Linux x64 便携版需要 glibc 2.34 或更高版本。具体命令请查看 <a href="https://github.com/FrozenFreeFall/moye_makrdown#linux-x64">Linux 构建指南</a>。</p>
+          <summary>怎样在 Linux 上开始使用？</summary>
+          <p>下载 <a href="https://github.com/FrozenFreeFall/moye_makrdown/releases/latest/download/Markleaf-Linux-x64.tar.gz">Linux x64 便携版</a>，适用于 glibc 2.34 及以上的 x86-64 桌面系统。在下载目录运行 <code>tar -xzf Markleaf-Linux-x64.tar.gz</code> 解压，再运行 <code>./Markleaf/Markleaf</code> 启动。遇到问题可查看 <a href="https://github.com/FrozenFreeFall/moye_makrdown/blob/main/docs/Linux.md">Linux 使用说明</a>。</p>
         </details>
         <details>
           <summary>需要注册账号或联网吗？</summary>
