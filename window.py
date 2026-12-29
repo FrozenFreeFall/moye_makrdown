@@ -338,7 +338,7 @@ class Window(QMainWindow):
         text = self.editor.markdown()
         characters = len(re.findall(r"[^\W_]", text))
         self.count.setText(f"{characters:,} 字")
-        headings, toc_rows = self._outline(text)
+        headings, toc_rows = ([], set()) if self.editor.layout_pending else self._outline(text)
         self.editor.set_tocs(toc_rows, headings)
         if headings != self.headings:
             self.headings = headings
@@ -498,9 +498,13 @@ class Window(QMainWindow):
         if self.mode == 2:
             scroll = self.reader.verticalScrollBar()
             ratio = scroll.value() / max(1, scroll.maximum())
-            self.reader.display(self.editor.markdown(), self.base(), self.dark, self.size_px,
-                                code_theme=self.code_theme, html_context=self.editor.html_context)
-            scroll.setValue(round(ratio * scroll.maximum()))
+            self._display_reader()
+            self.reader.restore_ratio(ratio)
+
+    def _display_reader(self, *, reuse=False):
+        self.reader.display(self.editor.markdown(), self.base(), self.dark, self.size_px,
+                            code_theme=self.code_theme, html_context=self.editor.html_context,
+                            reuse=reuse)
 
     def _select_mode(self, mode):
         self.mode = mode
@@ -519,8 +523,13 @@ class Window(QMainWindow):
         if mode == 2:
             self.find.reset()
         self._select_mode(mode)
-        self.refresh_page()
-        page = self.pages.currentWidget()
-        scroll = page.verticalScrollBar()
-        scroll.setValue(round(ratio * scroll.maximum()))
-        page.setFocus()
+        if mode == 2:
+            # A view switch doesn't change the style of the now hidden editor.
+            self.editor.queue_layout()
+            self._display_reader(reuse=True)
+            self.reader.restore_ratio(ratio)
+        else:
+            self.refresh_page()
+            scroll = self.editor.verticalScrollBar()
+            scroll.setValue(round(ratio * scroll.maximum()))
+        self.pages.currentWidget().setFocus()

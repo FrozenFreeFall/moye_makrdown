@@ -1,9 +1,8 @@
 """File history and aligned, read-only comparisons for local Markdown documents."""
 from dataclasses import dataclass
-from functools import cache
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFontDatabase, QTextCursor, QTextFormat
 from PySide6.QtWidgets import (
     QAbstractItemView, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
@@ -11,35 +10,12 @@ from PySide6.QtWidgets import (
     QSplitter, QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
+from background import background
 from storage import Document, _decode, _normalize, atomic_write
 
 
 NAMES = {"A": "新增", "M": "修改", "D": "删除", "R": "重命名", "U": "冲突"}
 ROLE = Qt.ItemDataRole.UserRole
-
-
-@cache
-def _workers():
-    from concurrent.futures import ThreadPoolExecutor
-    return ThreadPoolExecutor(max_workers=4, thread_name_prefix="moye-git")
-
-
-def background(owner, operation, done, failed):
-    """Never call Qt objects from a worker. Deleting owner drops the timer callback."""
-    future = _workers().submit(operation)
-
-    def check():
-        if not future.done():
-            QTimer.singleShot(40, owner, check)
-            return
-        try:
-            result = future.result()
-        except Exception as error:
-            failed(str(error))
-        else:
-            done(result)
-
-    QTimer.singleShot(20, owner, check)
 
 
 def button(text, action, tip=""):

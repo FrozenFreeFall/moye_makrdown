@@ -1,4 +1,4 @@
-"""Measure process start, Explorer-style forwarding and in-window open to first paint.
+"""Measure time to first paint and the frame with full Markdown layout.
 
 Run with the project Python, for example
     python tools/benchmark_open.py README.md --runs 5
@@ -35,6 +35,7 @@ def probe(source, profile, filename, start=None):
     original = Editor.paintEvent
     path = Path(filename)
     times = []
+    complete = []
     pending = float(start)
     child = None
 
@@ -58,20 +59,27 @@ def probe(source, profile, filename, start=None):
 
     def paint(editor, event):
         nonlocal pending
+        ready = not getattr(editor, "layout_pending", False)
         original(editor, event)
         now = perf_counter()
         window = editor.window()
         if pending is not None and window.doc.path == path:
-            times.append((now - pending) * 1000)
+            elapsed = (now - pending) * 1000
+            if len(times) == len(complete):
+                times.append(elapsed)
+                assert editor.markdown() == window.doc.text and not window.dirty
+            if not ready:
+                return
+            complete.append(elapsed)
             pending = None
             assert editor.markdown() == window.doc.text and not window.dirty
             QTimer.singleShot(50, lambda: advance(window))
 
     Editor.paintEvent = paint
     result = main.main()
-    if child is None or child.wait(timeout=20) or len(times) != 3:
+    if child is None or child.wait(timeout=20) or len(complete) != 3:
         raise RuntimeError("Did not observe all three document paints")
-    print(*times)
+    print(*times, *complete)
     return result
 
 
@@ -91,7 +99,8 @@ def benchmark():
         parser.error("Provide an existing document and at least one run")
     samples = []
     print(f"{path.name} ({path.stat().st_size:,} bytes), {args.source.resolve()}")
-    print("             startup    in-app   forwarded  (ms)")
+    print("             first paint (ms)              full layout (ms)")
+    print("             startup    in-app forwarded   startup    in-app forwarded")
     for run in range(args.runs):
         with TemporaryDirectory() as root:
             cmd = [sys.executable, "-X", "utf8", __file__, "--probe",

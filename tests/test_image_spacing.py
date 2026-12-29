@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import Qt
@@ -11,7 +12,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from editor import Editor
-from render import Reader
+from render import Reader, local_image
 
 
 class ImageSpacingTests(unittest.TestCase):
@@ -87,6 +88,126 @@ class ImageSpacingTests(unittest.TestCase):
         middle = (rows[0] + rows[-1]) // 2
         columns = [x for x in range(bitmap.width()) if bitmap.pixelColor(x, middle) == self.ink]
         return columns[0] / dpr, rows[0] / dpr, len(columns) / dpr, len(rows) / dpr
+
+    def test_offscreen_picture_reserves_space_without_decoding_until_scroll(self):
+        e = self.editor
+        source = "正文\n" * 100 + "![配图](LumaCut-Windows.png)\n下文"
+        with patch("highlight.local_image", wraps=local_image) as decode:
+            e.load(source, self.base)
+            self.app.processEvents()
+            e.resize(440, 850)
+            self.app.processEvents()
+            doc = e.document()
+            bounds = doc.documentLayout().blockBoundingRect
+            image = doc.lastBlock().previous()
+            height = doc.size().height()
+            below = bounds(doc.lastBlock()).top()
+            self.assertGreater(bounds(image).top(), e.viewport().height())
+            self.assertGreater(bounds(image).height(), 200)
+            decode.assert_not_called()
+
+            bar = e.verticalScrollBar()
+            bar.setValue(bar.maximum())
+            self.app.processEvents()
+            _, _, width, painted = self.picture_bounds(e)
+            decode.assert_called_once()
+            self.assertAlmostEqual(painted, width * 430 / 650, delta=2)
+            self.assertEqual(bounds(doc.lastBlock()).top(), below)
+            self.assertEqual(doc.size().height(), height)
+            self.assertEqual(e.markdown(), source)
+            self.assertFalse(doc.isUndoAvailable())
+
+    def test_reader_defers_offscreen_images_and_keeps_document_height(self):
+        r = self.reader
+        source = "# 首页\n\n" + "正文\n\n" * 40 + ('![配图](LumaCut-Windows.png "width=320")\n\n' * 10)
+        with patch("render.local_image", wraps=local_image) as decode:
+            r.display(source, self.base, False, 17)
+            self.app.processEvents()
+            doc = r.document()
+            height = doc.size().height()
+            r.viewport().grab()
+            decode.assert_not_called()
+            bar = r.verticalScrollBar()
+            bar.setValue(bar.maximum())
+            self.app.processEvents()
+            frame = r.viewport().grab().toImage()
+            self.assertIn(self.ink, [frame.pixelColor(60, y) for y in range(30, frame.height(), 100)])
+            decode.assert_called_once()
+            self.assertAlmostEqual(doc.size().height(), height, delta=1)
+            self.assertEqual(bar.value(), bar.maximum())
+            self.assertEqual(doc.find("\ufffc").charFormat().toImageFormat().width(), 320)
+
+    def test_reader_reuse_checks_image_replacement_and_width(self):
+        r = self.reader
+        source = ("![图](LumaCut-Windows.png)\n\n" + "正文\n\n" * 50) * 5
+        context = self.editor.html_context
+
+        def display():
+            r.display(source, self.base, False, 17, html_context=context, reuse=True)
+            self.app.processEvents()
+
+        display()
+        self.assertAlmostEqual(self.picture_bounds(r)[3], 430, delta=2)
+        replacement = QImage(240, 110, QImage.Format_RGB32)
+        replacement.fill(self.ink)
+        self.assertTrue(replacement.save(str(self.base / "LumaCut-Windows.png")))
+        display()
+        self.assertAlmostEqual(self.picture_bounds(r)[3], 110, delta=2)
+        replacement.fill(QColor("#aa2244"))
+        self.assertTrue(replacement.save(str(self.base / "LumaCut-Windows.png")))
+        display()
+        self.assertEqual(r.viewport().grab().toImage().pixelColor(60, 60), QColor("#aa2244"))
+
+    def test_reader_keeps_heading_after_resizing_an_illustrated_page(self):
+        r = self.reader
+        source = ("![图](LumaCut-Windows.png)\n\n" * 6 + "# 保持阅读位置\n\n" + "正文\n\n" * 70)
+        r.display(source, self.base, False, 17)
+        self.app.processEvents()
+        r.jump(0)
+        cursor = r.document().find("保持阅读位置")
+        before = r.cursorRect(cursor).top()
+        r.resize(430, 950)
+        QTest.qWait(250)
+        self.assertAlmostEqual(r.cursorRect(r.document().find("保持阅读位置")).top(), before, delta=2)
+
+    def test_failed_decode_reveals_label_and_releases_reserved_space(self):
+        e = self.editor
+        source = "上文\n![配图](LumaCut-Windows.png)\n下文"
+        # The header is readable, but the pixels cannot be decoded during paint.
+        with patch("highlight.local_image", return_value=None) as decode:
+            e.load(source, self.base)
+            e.viewport().grab()
+            self.app.processEvents()
+            block = e.document().findBlockByNumber(1)
+            bounds = e.document().documentLayout().blockBoundingRect
+            self.assertLess(bounds(block).height(), 2 * bounds(block.previous()).height())
+            label = block.text().index("配图")
+            self.assertTrue(any(span.start <= label < span.start + span.length
+                                and span.format.foreground().color().alpha()
+                                for span in block.layout().formats()))
+            decode.assert_called_once()
+            self.assertEqual(e.markdown(), source)
+            self.assertFalse(e.document().isUndoAvailable())
+
+        e.load(source, self.base)
+        self.app.processEvents()
+        self.assertAlmostEqual(self.picture_bounds(e)[3], 430, delta=2)
+
+    def test_reload_refreshes_picture_dimensions_and_pixels(self):
+        e = self.editor
+        source = "上文\n![配图](LumaCut-Windows.png)\n下文"
+        e.load(source, self.base)
+        self.app.processEvents()
+        self.assertAlmostEqual(self.picture_bounds(e)[3], 430, delta=2)
+        self.ink = QColor("#2288bb")
+        replacement = QImage(240, 100, QImage.Format_RGB32)
+        replacement.fill(self.ink)
+        self.assertTrue(replacement.save(str(self.base / "LumaCut-Windows.png")))
+        e.load(source, self.base)
+        self.app.processEvents()
+        _, _, width, height = self.picture_bounds(e)
+        self.assertAlmostEqual(width, 240, delta=2)
+        self.assertAlmostEqual(height, 100, delta=2)
 
     def test_large_picture_matches_reader_on_resize(self):
         picture = QImage(1380, 913, QImage.Format_RGB32)

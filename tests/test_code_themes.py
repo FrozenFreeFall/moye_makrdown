@@ -9,10 +9,10 @@ from zipfile import ZipFile
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from pygments.token import Keyword
 from PySide6.QtCore import QTimer
-from PySide6.QtGui import QFontMetricsF
+from PySide6.QtGui import QFontMetricsF, QTextCursor
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
-from code_syntax import COLORS, language_label
+from code_syntax import CODE_PADDING, COLORS, language_label
 from code_themes import THEMES, resolve_theme
 from main import AppWindow
 from publish import Styles, rich_mime
@@ -90,9 +90,9 @@ class CodeThemeTests(unittest.TestCase):
         self.assertTrue(legacy.reader.numbers)
         self.assertTrue(legacy.tools.numbers.isChecked())
 
-    def test_line_numbers_fit_at_maximum_zoom_in_a_narrow_pane(self):
+    def test_line_numbers_fit_inside_edit_mode_at_maximum_zoom(self):
         w = self.win
-        w.tabs.preview()
+        w.resize(820, 680)
         w.zoom(20)
         w.tools.numbers.setChecked(True)
         self.app.processEvents()
@@ -100,12 +100,22 @@ class CodeThemeTests(unittest.TestCase):
         w.editor.load("~~~\n" + "line\n" * 1000 + "~~~")
         self.app.processEvents()
         font = w.editor.highlighter.code_text.font()
-        required = QFontMetricsF(font).horizontalAdvance("1000  ") + 12
-        self.assertGreaterEqual(w.tools.margin.width(), required)
-        self.assertGreaterEqual(w.tools.margin.x(), 0)
+        required = QFontMetricsF(font).horizontalAdvance("1000  ") + CODE_PADDING
+        first = QTextCursor(w.editor.document().findBlockByNumber(1))
+        self.assertAlmostEqual(w.editor.cursorRect(first).left(), required, delta=1)
+        self.assertEqual(w.editor.viewport().x(), initial)
         w.tools.numbers.setChecked(False)
         self.app.processEvents()
-        self.assertLessEqual(w.editor.viewport().x(), initial)
+        self.assertEqual(w.editor.viewport().x(), initial)
+        self.assertEqual(w.editor.cursorRect(first).left(), CODE_PADDING)
+
+        # The separate source mode keeps its existing external gutter.
+        w.tabs.preview()
+        w.tools.numbers.setChecked(True)
+        self.app.processEvents()
+        self.assertGreaterEqual(w.tools.margin.width(), required)
+        self.assertGreaterEqual(w.tools.margin.x(), 0)
+        self.assertEqual(w.editor.cursorRect(first).left(), 0)
 
     def test_view_menu_applies_across_windows_and_persists(self):
         w = self.win

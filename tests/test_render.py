@@ -1,6 +1,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
@@ -72,6 +73,43 @@ print(1)
         page = self.html("![](<取景 图.png>) ![](../上层.png)")
         self.assertEqual(page.count('src="data:image/png;base64,'), 1)
         self.assertNotIn("上层.png", page)
+
+    def test_prepared_reader_tokens_are_consumed_once_and_never_apply_to_an_edit(self):
+        reader = Reader()
+        self.addCleanup(reader.deleteLater)
+        text = "# 导读\n\n[说明][ref]\n\n[ref]: https://example.com/\n\n~~~py\nprint(1)\n~~~"
+        with patch("render.background") as submit:
+            reader.prepare(text)
+            _, parse, ready, _ = submit.call_args.args
+            ready(parse())
+            with patch("render._parse_page", side_effect=AssertionError("Repeated parse")):
+                reader.display(text, self.base, False, 17)
+            self.assertEqual(reader._anchors, ["导读"])
+            self.assertEqual(reader._snippets, ["print(1)\n"])
+            self.assertEqual(reader.document().find("说明").charFormat().anchorHref(), "https://example.com/")
+            reader.prepare(text)
+            _, parse, ready, _ = submit.call_args.args
+            reader.display("# 更新", self.base, False, 17)
+            ready(parse())
+            self.assertEqual(reader._anchors, ["更新"])
+            self.assertFalse(reader._snippets)
+            self.assertNotIn("导读", reader.toPlainText())
+
+    def test_reader_private_images_stay_out_of_export_and_reject_nonlocal_paths(self):
+        image = QImage(24, 12, QImage.Format_RGB32)
+        image.fill(0)
+        self.assertTrue(image.save(str(self.base / "ok.png")))
+        self.assertTrue(image.save(str(self.base.parent / "outside.png")))
+        text = ("![图](ok.png)\n\n" * 4 + "![外部](../outside.png) ![远程](https://example.org/p.png)")
+        reader = Reader()
+        self.addCleanup(reader.deleteLater)
+        reader.display(text, self.base, False, 17)
+        self.assertEqual(reader.toPlainText().count("\ufffc"), 4)
+        self.assertIn("图片 · 外部", reader.toPlainText())
+        self.assertIn("图片 · 远程", reader.toPlainText())
+        html = self.html(text)
+        self.assertNotIn("markleaf-picture:", html)
+        self.assertEqual(html.count('src="data:image/png;base64,'), 4)
 
     def test_outline_and_task_list(self):
         reader = Reader()

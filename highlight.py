@@ -5,13 +5,15 @@ from contextlib import contextmanager
 from functools import lru_cache
 from math import ceil
 
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextBlockUserData, QTextCharFormat
 
 from code_syntax import CODE_FAMILIES, MAX_CODE_CHARS, code_font_size, code_tokens, language_name
 from code_themes import resolve_theme
-from html_preview import HtmlPreviews, find_html, spacer_pixels
+from html_preview import EMPTY_ANCHOR, HtmlPreviews, anchor_spacer, find_html, spacer_pixels
 from math_preview import find_formulas
-from render import IMAGE_WIDTH, MARKDOWN_IMAGE_LIMIT, image_display_size, image_width, local_image
+from render import (IMAGE_WIDTH, MARKDOWN_IMAGE_LIMIT, image_display_size, image_width,
+                    local_image, local_image_size)
 from rich_md import MARK, MARK_INK, MARK_PAPER, TOC_LINE
 
 HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+|$)")
@@ -210,6 +212,50 @@ def inline_runs(line, hl, start=0, plain=None, size=None, equations=()):
     yield from _decorated(text, start, len(line), plain)
 
 
+class MarkupIndex:
+    """Parse a text snapshot without touching the live QTextDocument."""
+    def __init__(self, text, previous=None):
+        self.formulas = find_formulas(text)
+        self.html = find_html(text)
+        self.fences = {}
+        self.blocks = []
+        self.max_code_columns = 0
+        if "```" not in text and "~~~" not in text:
+            return
+        lines = text.split("\n")
+        state = 0
+        for n, line in enumerate(lines):
+            if n in self.html or not (match := FENCE.match(line)):
+                continue
+            old, state = state, next_state(line, state)
+            if not old and state:
+                start = n + 1
+                language = language_name(match[2])
+            elif old and not state:
+                self._add(lines, start, n, language, previous)
+        if state:
+            # A final newline creates an extra Qt paragraph, not a line of code.
+            self._add(lines, start, len(lines) - int(not lines[-1]), language, previous)
+
+    def _add(self, lines, start, end, language, previous):
+        # A cheap upper estimate for wrapping, without measuring every line
+        # with Qt on the UI thread. Include the editable language marker.
+        for line in lines[start - 1:end]:
+            columns = len(line) + 4 * line.count("\t")
+            if not line.isascii():
+                columns += sum(not char.isascii() for char in line)
+            self.max_code_columns = max(self.max_code_columns, columns)
+        code = "\n".join(lines[start:end])
+        rows = {}
+        if language and len(code) <= MAX_CODE_CHARS:
+            key = language, code
+            rows = self.fences.get(key, previous.get(key) if previous else None)
+            if rows is None:
+                rows = _code_rows(code, language)
+            self.fences[key] = rows
+        self.blocks.append((start, end, rows))
+
+
 class MarkdownHighlighter(QSyntaxHighlighter):
     def __init__(self, document):
         self.active = -1
@@ -219,14 +265,21 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         # Cache only a few reader-resolution bitmaps per open document.
         self.thumbnail = lru_cache(maxsize=4)(
             lambda src: local_image(src, self.base, MARKDOWN_IMAGE_LIMIT))
+        self._image_size = lru_cache(maxsize=1024)(
+            lambda src: local_image_size(src, self.base, MARKDOWN_IMAGE_LIMIT))
+        self._broken_images = set()
         self._fences = {}
         self._code_ranges = []
         self.max_code_lines = 0
+        self.max_code_columns = 0
+        self._opening_rows = 0
         self.formulas = {}
         self.tocs = {}
         self.table_pixels = {}
         self.configure(17, False)
         super().__init__(document)
+        self.image_reflow = QTimer(self, singleShot=True)
+        self.image_reflow.timeout.connect(self.rehighlight)
         self.html = HtmlPreviews(self)
         document.contentsChange.connect(self._refresh_markup)
 
@@ -247,14 +300,26 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         with self.batch_layout():
             super().rehighlight()
 
+    def highlight_start(self, rows):
+        """Style the first screen while the rest of the buffer is plain text."""
+        self.index_markup("", initial=True)  # Drop ranges from the previous document.
+        self._opening_rows = rows
+        try:
+            self.rehighlight()
+        finally:
+            self._opening_rows = 0
+
     def _refresh_markup(self, _position, removed, added):
         if not (removed or added):
             return
         self.index_markup(self.document().toRawText().replace("\u2029", "\n"))
 
     def index_markup(self, text, *, initial=False):
-        old, self.formulas = self.formulas, find_formulas(text)
-        old_html, self.html.rows = self.html.rows, find_html(text)
+        self.apply_markup(MarkupIndex(text, self._fences), initial=initial)
+
+    def apply_markup(self, index, *, initial):
+        old, self.formulas = self.formulas, index.formulas
+        old_html, self.html.rows = self.html.rows, index.html
         if not initial and (not self.source or old_html or self.html.rows):
             # Editing either delimiter can change the presentation of untouched rows.
             for row in old.keys() | self.formulas.keys() | old_html.keys() | self.html.rows.keys():
@@ -262,29 +327,12 @@ class MarkdownHighlighter(QSyntaxHighlighter):
                     block = self.document().findBlockByNumber(row)
                     if block.isValid():
                         self.rehighlightBlock(block)
-        fences = {}
+        self._fences = index.fences
         self._code_ranges = []
         self.max_code_lines = 0
-        if "```" in text or "~~~" in text:
-            lines = text.split("\n")
-            state = 0
-            for n, line in enumerate(lines):
-                if n in self.html.rows:
-                    continue
-                match = FENCE.match(line)
-                if not match:
-                    continue
-                previous, state = state, next_state(line, state)
-                if not previous and state:
-                    start = n + 1
-                    language = language_name(match[2])
-                elif previous and not state:
-                    self._format_fence(fences, lines, start, n, language, initial)
-            if state:
-                # A final newline creates an extra Qt paragraph, not a line of code.
-                end = len(lines) - int(not lines[-1])
-                self._format_fence(fences, lines, start, end, language, initial)
-        self._fences = fences
+        self.max_code_columns = index.max_code_columns
+        for start, end, rows in index.blocks:
+            self._format_fence(start, end, rows, initial)
 
     def code_position(self, row):
         """Return the local line number and block length, including width on delimiters."""
@@ -298,17 +346,9 @@ class MarkdownHighlighter(QSyntaxHighlighter):
     def code_number(self, row):
         return self.code_position(row)[0]
 
-    def _format_fence(self, fences, lines, start, end, language, initial):
+    def _format_fence(self, start, end, rows, initial):
         self._code_ranges.append((start - 1, end - start))
         self.max_code_lines = max(self.max_code_lines, end - start)
-        code = "\n".join(lines[start:end])
-        rows = {}
-        if language and len(code) <= MAX_CODE_CHARS:
-            key = language, code
-            rows = fences.get(key, self._fences.get(key))
-            if rows is None:
-                rows = _code_rows(code, language)
-            fences[key] = rows
         # A change to the language or a multiline comment can alter lines
         # beyond the edited one. Repaint only those with different tokens.
         block = self.document().findBlockByNumber(start)
@@ -321,11 +361,27 @@ class MarkdownHighlighter(QSyntaxHighlighter):
                     self.rehighlightBlock(block)
             block = block.next()
 
-    def picture(self, line):
+    def clear_images(self):
+        self.image_reflow.stop()
+        self.thumbnail.cache_clear()
+        self._image_size.cache_clear()
+        self._broken_images.clear()
+
+    def picture(self, line, *, measure=False):
         match = PICTURE.fullmatch(line) if self.base else None
-        if not match or (image := self.thumbnail(match[1] or match[2])) is None:
+        if not match:
             return None
-        size = image_display_size(image.size(), self.preview_width, image_width(match["title"]))
+        src = match[1] or match[2]
+        if src in self._broken_images or (size := self._image_size(src)) is None:
+            return None
+        image = None if measure else self.thumbnail(src)
+        if not measure and image is None:
+            # A valid header can mask a truncated bitmap. Restore the Markdown
+            # after paint returns, when changing the document layout is safe.
+            self._broken_images.add(src)
+            self.image_reflow.start()
+            return None
+        size = image_display_size(size, self.preview_width, image_width(match["title"]))
         return image, size
 
     def toc(self, row, line):
@@ -401,8 +457,10 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         return fmt
 
     def highlightBlock(self, line):
-        previous = self.previousBlockState()
         row = self.currentBlock().blockNumber()
+        if self._opening_rows and row >= self._opening_rows:
+            return
+        previous = self.previousBlockState()
         state = 0 if row in self.html.rows else next_state(line, previous)
         self.setCurrentBlockState(state)
         if not line:
@@ -413,8 +471,16 @@ class MarkdownHighlighter(QSyntaxHighlighter):
             self.setFormat(0, units(line[0]), self._spacer(px))
             self.setFormat(units(line[0]), units(line[1:]), self.hidden)
             return
-        if fragment := self.html.visible(row):
-            pixels = self.html.spacer_pixels(fragment, self.currentBlock())
+        fragment = self.html.visible(row)
+        # A standalone target has no visible content. Keep its editable line
+        # without constructing a separate HTML document for each unique id.
+        if fragment:
+            anchor = EMPTY_ANCHOR.fullmatch(fragment.source)
+        else:
+            anchor = (self._opening_rows and previous <= 0 and row != self.active
+                      and EMPTY_ANCHOR.fullmatch(line))
+        if fragment or anchor:
+            pixels = anchor_spacer(self.size) if anchor else self.html.spacer_pixels(fragment, self.currentBlock())
             self.setFormat(0, units(line), self.hidden)
             self.setFormat(0, units(line[0]), self._spacer(pixels))
             return
@@ -474,7 +540,7 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         if RULE.fullmatch(line):
             paint(0, len(line), delimiter)
             return
-        if not active and (picture := self.picture(line)) is not None:
+        if not active and (picture := self.picture(line, measure=True)) is not None:
             # A transparent leading glyph reserves height without adding objects
             # or recording a document mutation in the undo stack.
             height = picture[1].height()

@@ -21,6 +21,7 @@ class TableController(QObject):
         super().__init__(editor)
         self.editor = editor
         self.views = []
+        self._parsed_text = ""
         self.current = None
         self.picker = None
         self.busy = False
@@ -62,36 +63,44 @@ class TableController(QObject):
             view.hide()
             view.deleteLater()
         self.views.clear()
+        self._parsed_text = ""
         self.editor.highlighter.table_pixels.clear()
 
-    def sync(self, *, initial=False):
+    def sync(self, *, initial=False, tables=None):
         """Read Markdown changes, including paste, search/replace, undo and redo."""
         if self.busy or self.editor._loading:
             return
         self.refresh.stop()
         self.busy = True
         try:
-            ed = self.editor
-            text = ed.markdown()
-            tables = [] if ed.highlighter.source else find_tables(text)
-            lines = text.split("\n") if tables else []
-            while len(self.views) > len(tables):
-                view = self.views.pop()
-                if self.current == view:
-                    self.current = None
-                view.hide()
-                view.deleteLater()
-            for i, table in enumerate(tables):
-                if i == len(self.views):
-                    self.views.append(TableGrid(self))
-                view = self.views[i]
-                view.model = table
-                view.raw = "\n".join(lines[table.start:table.end])
+            # Resizing and style changes need new row heights, but the
+            # Markdown ranges and cell contents are still valid.
+            text = "" if self.editor.highlighter.source else self.editor.markdown()
+            if text != self._parsed_text:
+                self._sync_views(text, tables)
             self._layout(initial=initial)
         finally:
             self.busy = False
         self.position()
         self.selection()
+
+    def _sync_views(self, text, tables):
+        if tables is None:
+            tables = find_tables(text) if text else []
+        lines = text.split("\n") if tables else []
+        while len(self.views) > len(tables):
+            view = self.views.pop()
+            if self.current == view:
+                self.current = None
+            view.hide()
+            view.deleteLater()
+        for i, table in enumerate(tables):
+            if i == len(self.views):
+                self.views.append(TableGrid(self))
+            view = self.views[i]
+            view.model = table
+            view.raw = "\n".join(lines[table.start:table.end])
+        self._parsed_text = text if tables else ""
 
     def _layout(self, *, initial=False):
         ed = self.editor
@@ -110,9 +119,10 @@ class TableController(QObject):
             # Finish Qt's pending width reflow before invalidating individual
             # table rows. Otherwise later paragraphs can be left with no lines.
             ed.document().documentLayout().documentSize()
-            for n, px in pixels.items():
-                if old[n] != px:
-                    hl.rehighlightBlock(ed.document().findBlockByNumber(n))
+            with hl.batch_layout():
+                for n, px in pixels.items():
+                    if old[n] != px:
+                        hl.rehighlightBlock(ed.document().findBlockByNumber(n))
         if self.views:
             doc = ed.document()
             layout = doc.documentLayout()

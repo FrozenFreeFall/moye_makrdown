@@ -56,6 +56,86 @@ class LaunchTests(unittest.TestCase):
             (current / "settings.ini").touch()
             self.assertEqual(_data_directory(), current)
 
+    def illustrated_file(self):
+        path = self.root / "图文长稿.md"
+        text = ("# 首屏标题\n\n**内容**\n\n" + "一段说明和正文。\n" * 100
+                + '<a id="intro"></a>\n\n| A | B |\n|---|---|\n| x | y |\n\n'
+                + "~~~py\nprint(1)\n~~~\n\n"
+                + ("![图](example.png)\n\n" + "图文说明" * 180 + "\n\n") * 100
+                + "## 末尾")
+        path.write_text(text, encoding="utf-8")
+        return path, text
+
+    def test_first_paint_precedes_full_illustrated_document_layout(self):
+        path, text = self.illustrated_file()
+        w, = self.launch(path)
+        e = w.editor
+        self.assertEqual(e.markdown(), text)
+        self.assertFalse(e.document().isUndoAvailable())
+        self.assertFalse(e.tables.views)
+        w.show()
+        e.viewport().grab()
+        title = e.document().firstBlock().layout().formats()
+        self.assertTrue(any(span.format.fontPointSize() > w.size_px * 72 / 96 for span in title))
+        for _ in range(100):
+            QTest.qWait(10)
+            if e.tables.views and w.headings:
+                break
+        self.assertEqual(len(e.tables.views), 1)
+        self.assertEqual(len(e.highlighter.html.rows), 1)
+        self.assertEqual(e.highlighter.max_code_lines, 1)
+        self.assertEqual([t[2] for t in w.headings], ["首屏标题", "末尾"])
+        self.assertEqual(e.markdown(), text)
+        self.assertFalse(w.dirty)
+        self.assertFalse(e.document().isUndoAvailable())
+
+    def test_edit_and_switch_during_first_paint(self):
+        path, text = self.illustrated_file()
+        w, = self.launch(path)
+        with patch("editor.background") as submit:
+            w.show()
+            w.editor.viewport().grab()
+            self.app.processEvents()
+        _, parse, apply, _ = submit.call_args.args
+        old = parse()
+        w.editor.insertPlainText("修改\n")
+        tab = w.tabs.current
+        w.new()
+        apply(old)
+        self.app.processEvents()
+        self.assertEqual(w.editor.markdown(), "")
+        self.assertFalse(w.headings)
+        self.assertFalse(w.editor.tables.views)
+        w.tabs.activate(tab)
+        self.assertEqual(w.editor.markdown(), "修改\n" + text)
+        self.assertEqual(w.headings[0], (1, 1, "首屏标题"))
+        self.assertEqual(len(w.editor.tables.views), 1)
+        w.editor.undo()
+        self.assertEqual(w.editor.markdown(), text)
+        self.assertFalse(w.dirty)
+
+    def test_edit_while_indexing_uses_live_table_and_anchor_offsets(self):
+        path, text = self.illustrated_file()
+        w, = self.launch(path)
+        e = w.editor
+        with patch("editor.background") as submit:
+            w.show()
+            e.viewport().grab()
+            self.app.processEvents()
+        _, parse, apply, _ = submit.call_args.args
+        old = parse()
+        e.insertPlainText("前言\n\n")
+        apply(old)
+        self.assertEqual(e.markdown(), "前言\n\n" + text)
+        self.assertEqual(w.headings[0], (2, 1, "首屏标题"))
+        anchor, = e.highlighter.html.rows
+        self.assertEqual(e.document().findBlockByNumber(anchor).text(), '<a id="intro"></a>')
+        table, = e.tables.views
+        self.assertEqual(e.document().findBlockByNumber(table.model.start).text(), "| A | B |")
+        e.undo()
+        self.assertEqual(e.markdown(), text)
+        self.assertFalse(w.dirty)
+
     def test_open_and_save_original_by_shortcut(self):
         path = self.root / ("工作 笔记 & 😀" + "abc" * 50 + ".MD")
         path.write_bytes("# 第一稿\r\n".encode("utf-8-sig"))

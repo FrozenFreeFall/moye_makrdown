@@ -3,20 +3,21 @@
 from __future__ import annotations
 
 from base64 import b64encode
-from functools import cache
+from functools import cache, lru_cache
 from html import escape
 from pathlib import Path
 import re
 from urllib.parse import unquote
 
-from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QPoint, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
-    QFontMetricsF, QImage, QImageReader, QPageLayout, QPageSize, QPdfWriter,
+    QFontMetricsF, QImage, QImageIOHandler, QImageReader, QPageLayout, QPageSize, QPdfWriter,
     QTextBlockFormat, QTextCursor, QTextDocument, QTextFormat,
 )
 from PySide6.QtWidgets import QApplication, QFrame, QTextBrowser, QToolTip
 from shiboken6 import isValid
 
+from background import background
 from code_syntax import CODE_FAMILIES, CODE_PADDING, code_font_size, code_tokens, language_label, number_prefix
 from html_context import HtmlContext, mail_url, web_url
 from code_themes import CodeTheme, resolve_theme
@@ -117,7 +118,7 @@ def _highlight(code: str, language: str, dark: bool, code_theme: CodeTheme | Non
     return "".join(result)
 
 
-def local_image(src: str, base: Path, limit: QSize) -> QImage | None:
+def _local_reader(src: str, base: Path, limit: QSize) -> QImageReader | None:
     """仅读取文档目录内的位图，不向外部地址发请求。"""
     if base is None:
         return None
@@ -139,11 +140,32 @@ def local_image(src: str, base: Path, limit: QSize) -> QImage | None:
         reader.setAutoDetectImageFormat(False)
         reader.setAutoTransform(True)
         size = reader.size()
-        if not size.isValid() or size.width() * size.height() > 40_000_000:
+        if size.isEmpty() or size.width() * size.height() > 40_000_000:
             return None
         reader.setScaledSize(size.boundedTo(size.scaled(
             limit, Qt.AspectRatioMode.KeepAspectRatio,
         )))
+        return reader
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def local_image_size(src: str, base: Path, limit: QSize) -> QSize | None:
+    """Reserve the same space as read() without decoding the bitmap."""
+    reader = _local_reader(src, base, limit)
+    if reader is None:
+        return None
+    size = reader.scaledSize()
+    if reader.transformation().value & QImageIOHandler.Transformation.TransformationRotate90.value:
+        size.transpose()
+    return None if size.isEmpty() else size
+
+
+def local_image(src: str, base: Path, limit: QSize) -> QImage | None:
+    reader = _local_reader(src, base, limit)
+    if reader is None:
+        return None
+    try:
         image = reader.read()
     except (OSError, ValueError, RuntimeError):
         return None
@@ -161,6 +183,39 @@ def _image(src: str, base: Path, max_width: int, requested=None) -> tuple[str, i
     data = b64encode(png.data()).decode("ascii")
     size = image_display_size(image.size(), max_width, requested)
     return f"data:image/png;base64,{data}", size.width()
+
+
+class _ReaderImages:
+    """Give Qt fixed image boxes and decode their pixels only when painted."""
+    def __init__(self, base):
+        self.base = base
+        self.sources = {}
+        self.sizes = {}
+        self.decode = lru_cache(maxsize=4)(lambda src: local_image(src, base, MARKDOWN_IMAGE_LIMIT))
+
+    def register(self, src, width, requested):
+        if src not in self.sizes:
+            self.sizes[src] = local_image_size(src, self.base, MARKDOWN_IMAGE_LIMIT)
+        size = self.sizes[src]
+        if size is None:
+            return None
+        key = f"markleaf-picture:{len(self.sources)}"
+        self.sources[key] = src
+        return key, image_display_size(size, width, requested)
+
+    def load(self, url):
+        # Only entries issued by this page can request a local file. The
+        # decoder rechecks the path and size even if the file has changed.
+        if src := self.sources.get(url.toString()):
+            return self.decode(src)
+        return None
+
+    def refresh(self):
+        # Images may have been replaced without touching the Markdown. Reload
+        # visible pixels and rebuild the layout only for changed dimensions.
+        self.decode.cache_clear()
+        return all(local_image_size(src, self.base, MARKDOWN_IMAGE_LIMIT) == size
+                   for src, size in self.sizes.items())
 
 
 class _PageRules:
@@ -198,14 +253,21 @@ class _PageRules:
     def image(self, tokens, idx, options, env):
         token = tokens[idx]
         src = token.attrGet("src") or ""
-        image = _image(src, env["base"], env["width"], image_width(token.attrGet("title")))
-        if image is None:
-            alt = self.renderInlineAsText(token.children, options, env)
-            return f'<span class="missing">〔图片 · {escape(alt or "未加载")}〕</span>'
-        data, width = image
-        token.attrSet("src", data)
-        token.attrSet("width", str(width))
-        return super().image(tokens, idx, options, env)
+        requested = image_width(token.attrGet("title"))
+        if (pictures := env.get("reader_images")) is not None:
+            if item := pictures.register(src, env["width"], requested):
+                key, size = item
+                token.attrSet("src", key)
+                token.attrSet("width", str(size.width()))
+                token.attrSet("height", str(size.height()))
+                return super().image(tokens, idx, options, env)
+        elif image := _image(src, env["base"], env["width"], requested):
+            data, width = image
+            token.attrSet("src", data)
+            token.attrSet("width", str(width))
+            return super().image(tokens, idx, options, env)
+        alt = self.renderInlineAsText(token.children, options, env)
+        return f'<span class="missing">〔图片 · {escape(alt or "未加载")}〕</span>'
 
     def list_item_open(self, tokens, idx, options, env):
         item = tokens[idx]
@@ -273,21 +335,29 @@ class _PageRules:
         return self._code_panel(super().code_block(tokens, idx, options, env), env, tokens[idx])
 
 
-def _page(text: str, base: Path, title: str, *, dark=False, size=17, qt_width=0,
-          numbers=False, snippets=None, css="", code_theme: CodeTheme | None = None,
-          html_context=None, html_key="", interactive=None, standalone=False):
-    if css:
-        validate_css(css)
+def _parse_page(text):
+    """Pure Markdown pass. The renderer mutates tokens, so consume each result once."""
     md = parser(page=True)
-    theme = code_theme or resolve_theme("default", dark)
-    env = {"base": base, "width": qt_width or 820, "qt": bool(qt_width), "size": size,
-           "dark": dark, "snippets": snippets, "numbers": numbers, "code_theme": theme}
-    env.update(html_context=html_context, html_key=html_key, html_counts=[0],
-               interactive=bool(qt_width and html_context and interactive is not False),
-               standalone=standalone)
-    md.options["highlight"] = lambda code, lang, attrs: _highlight(code, lang, dark, theme)
+    env = {}
     tokens = md.parse(text, env)
     index_headings(tokens, env)
+    return md, tokens, env
+
+
+def _page(text: str, base: Path, title: str, *, dark=False, size=17, qt_width=0,
+          numbers=False, snippets=None, css="", code_theme: CodeTheme | None = None,
+          html_context=None, html_key="", interactive=None, standalone=False, reader_images=None,
+          parsed=None):
+    if css:
+        validate_css(css)
+    md, tokens, env = parsed or _parse_page(text)
+    theme = code_theme or resolve_theme("default", dark)
+    env.update(base=base, width=qt_width or 820, qt=bool(qt_width), size=size,
+               dark=dark, snippets=snippets, numbers=numbers, code_theme=theme)
+    env.update(html_context=html_context, html_key=html_key, html_counts=[0],
+               interactive=bool(qt_width and html_context and interactive is not False),
+               standalone=standalone, reader_images=reader_images)
+    md.options["highlight"] = lambda code, lang, attrs: _highlight(code, lang, dark, theme)
     body = md.renderer.render(tokens, md.options, env)
     ink, paper, accent = (("#dce3e4", "#202426", "#75cfba") if dark else
                           ("#303a3c", "#ffffff", "#16786c"))
@@ -358,6 +428,16 @@ def set_qt_page(target: QTextBrowser | QTextDocument, page: str):
     if "<img " not in page:
         return
     doc = target if isinstance(target, QTextDocument) else target.document()
+    # Each setBlockFormat would otherwise reflow the rest of a long page.
+    cursor = QTextCursor(doc)
+    cursor.beginEditBlock()
+    try:
+        _image_spacing(doc)
+    finally:
+        cursor.endEditBlock()
+
+
+def _image_spacing(doc):
     device = doc.documentLayout().paintDevice()
     pos = 0
     while not (image := doc.find("\ufffc", pos)).isNull():
@@ -398,7 +478,11 @@ class Reader(QTextBrowser):
         self._anchors = []
         self._context = None
         self._last_page = None
+        self._preparing = self._parsed = None
+        self._pictures = None
+        self._page_numbers = False
         self._page_width = 0
+        self._resize_anchor = None
         self._resize = QTimer(self, singleShot=True, interval=120)
         self._resize.timeout.connect(self._redisplay)
         self._snippets = []
@@ -407,6 +491,17 @@ class Reader(QTextBrowser):
         self.document().setDocumentMargin(0)
         self.setOpenLinks(False)
         self.anchorClicked.connect(self._open_link)
+
+    def prepare(self, text):
+        """Use idle time after a large document opens to prepare its first read."""
+        self._preparing, self._parsed = text, None
+
+        def ready(parsed):
+            if self._preparing is text:
+                self._parsed = parsed
+
+        # A click before completion falls back to the regular synchronous pass.
+        background(self, lambda: _parse_page(text), ready, lambda _: ready(None))
 
     def _open_link(self, url: QUrl):
         if url.scheme() == "moye-copy":
@@ -422,30 +517,54 @@ class Reader(QTextBrowser):
             self._context.activate(url, self)
 
     def display(self, text: str, base: Path, dark: bool, size: int, *,
-                code_theme: CodeTheme | None = None, html_context=None):
+                code_theme: CodeTheme | None = None, html_context=None, reuse=False):
         if html_context is None:
             html_context = HtmlContext()
+        self._resize.stop()
+        self._resize_anchor = None
+        parsed = self._parsed if self._preparing == text else None
+        self._preparing = self._parsed = None
+        page_key = (text, base, dark, size, code_theme)
+        width = preview_width(self)
+        if (reuse and self._pictures and self._last_page == page_key
+                and html_context is self._context and width == self._page_width
+                and self.numbers == self._page_numbers
+                and not re.search(r"<(?:details|img|picture|audio|video)\b", text, re.I)
+                and self._pictures.refresh()):
+            self.viewport().update()
+            return
         if html_context is not self._context:
             if self._context is not None and isValid(self._context):
                 self._context.changed.disconnect(self._redisplay)
             self._context = html_context
             html_context.changed.connect(self._redisplay)
-        self._resize.stop()
-        self._last_page = (text, base, dark, size, code_theme)
+        self._last_page = page_key
+        self._page_numbers = self.numbers
         self._snippets.clear()
-        self._page_width = preview_width(self)
+        self._page_width = width
+        # Keep small documents self-contained. Large galleries otherwise pay
+        # for PNG compression, base64 and decoding again before the first frame.
+        self._pictures = pictures = _ReaderImages(base) if text.count("![") >= 4 else None
+        self.document().setResourceProvider(pictures.load if pictures else None)
         page, self._anchors = _page(text, base, "", dark=dark, size=size,
                                     numbers=self.numbers, snippets=self._snippets, code_theme=code_theme,
                                     qt_width=self._page_width,
-                                    html_context=html_context)
+                                    html_context=html_context, reader_images=pictures, parsed=parsed)
         set_qt_page(self, page)
         self.verticalScrollBar().setValue(0)
 
     def resizeEvent(self, event):
+        resized = event.oldSize().width() != event.size().width()
+        if (resized and self._pictures and not self._resize.isActive()
+                and self.verticalScrollBar().value() and preview_width(self) != self._page_width):
+            # Remember text coordinates before Qt rewraps the paragraphs.
+            cursor = self.cursorForPosition(QPoint(0, 0))
+            self._resize_anchor = cursor.position(), self.cursorRect(cursor).top()
         super().resizeEvent(event)
-        if self._last_page and event.oldSize().width() != event.size().width():
+        if self._last_page and resized:
             text = self._last_page[0]
             if preview_width(self) == self._page_width:
+                self._resize_anchor = None
                 self._resize.stop()
             elif "![" in text or re.search(r"<(?:img|picture|table)\b", text, re.I):
                 self._resize.start()
@@ -454,9 +573,23 @@ class Reader(QTextBrowser):
         if self._last_page and isValid(self._context):
             scroll = self.verticalScrollBar()
             position = scroll.value()
+            anchor = self._resize_anchor
             text, base, dark, size, theme = self._last_page
             self.display(text, base, dark, size, code_theme=theme, html_context=self._context)
+            if anchor:
+                cursor = QTextCursor(self.document())
+                cursor.setPosition(min(anchor[0], self.document().characterCount() - 1))
+                position = self.cursorRect(cursor).top() - anchor[1]
             scroll.setValue(position)
+
+    def restore_ratio(self, ratio):
+        scroll = self.verticalScrollBar()
+        extent = scroll.maximum()
+        if ratio and self._pictures:
+            # Qt initially estimates the height of a long document. Only finish
+            # layout immediately if we need to jump into the middle of it.
+            extent = max(0, self.document().size().height() - self.viewport().height())
+        scroll.setValue(round(ratio * extent))
 
     def jump(self, index: int):
         if 0 <= index < len(self._anchors):

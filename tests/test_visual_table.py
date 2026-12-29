@@ -14,6 +14,8 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 from main import AppWindow
 from md_table import find_tables
 from storage import Document, read_draft
+from table_tools import TableTools
+from table_view import CellEdit
 
 SOURCE = """开头😀
 
@@ -60,6 +62,38 @@ class VisualTableTests(unittest.TestCase):
         self.app.processEvents()
         self.assertIs(self.tables.current, self.grid)
         self.assertEqual((self.grid.row, self.grid.col), (row, col))
+
+    def test_display_and_reflow_do_not_build_editors_or_reparse_tables(self):
+        source = SOURCE + "\n\n" + SOURCE
+        self.win.load(Document(source))
+        self.app.processEvents()
+        first, second = self.tables.views
+        width = first.width()
+        with patch("table_controller.find_tables", wraps=find_tables) as parse:
+            self.win.resize(840, 780)
+            self.app.processEvents()
+            self.app.processEvents()
+            self.assertNotEqual(first.width(), width)
+            parse.assert_not_called()
+        for grid in (first, second):
+            self.assertIsNone(grid.findChild(CellEdit))
+            self.assertIsNone(grid.findChild(TableTools))
+        self.tables.activate(first, 1, 1)
+        self.assertTrue(first.cell.hasFocus())
+        self.assertTrue(first.tools.isVisible())
+        self.assertIsNone(second.findChild(CellEdit))
+        self.assertIsNone(second.findChild(TableTools))
+        self.assertEqual(self.editor.markdown(), source)
+        self.assertFalse(self.win.dirty)
+
+    def test_unchanged_table_restored_after_source_mode_and_reload(self):
+        self.win.set_mode(1)
+        self.assertFalse(self.tables.views)
+        self.win.set_mode(0)
+        self.assertEqual(self.tables.views[0].model.cells[1][1], "进行中")
+        self.win.load(Document(SOURCE))
+        self.assertEqual(self.tables.views[0].model.cells[1][1], "进行中")
+        self.assertFalse(self.win.dirty)
 
     def test_input_save_and_reopen(self):
         self.assertFalse(self.grid.tools.isVisible())

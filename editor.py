@@ -1,18 +1,22 @@
 """A single plain-text buffer with switchable inline and source views."""
 from html import escape
+from math import ceil
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSignalBlocker, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSignalBlocker, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import (
-    QColor, QContextMenuEvent, QFont, QKeySequence, QPainter, QPainterPath, QPen,
+    QColor, QContextMenuEvent, QFont, QFontMetricsF, QKeySequence, QPainter, QPainterPath, QPen,
     QTextBlockFormat, QTextCursor,
 )
 from PySide6.QtWidgets import QApplication, QInputDialog, QTextEdit, QToolTip
 
-from code_syntax import CODE_LANGUAGES, language_name
-from highlight import FENCE, HEADING, MONO, PREFIX, RULE, MarkdownHighlighter, in_fence, units
+from background import background
+from code_syntax import CODE_LANGUAGES, CODE_PADDING, language_name, number_prefix
+from highlight import FENCE, HEADING, MONO, PREFIX, RULE, MarkdownHighlighter, MarkupIndex, in_fence, units
 from highlight import with_image_width
+from html_preview import EMPTY_ANCHOR
+from md_table import find_tables
 from render import image_display_size, preview_width
 from table_controller import TableController
 from toc_preview import TocPreview
@@ -90,6 +94,7 @@ class Editor(SourceEdit):
     zoomRequested = Signal(int)
     edited = Signal()
     commitRequested = Signal()
+    layoutReady = Signal()
 
     def __init__(self):
         super().__init__()
@@ -100,7 +105,10 @@ class Editor(SourceEdit):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.document().setDocumentMargin(0)
         self.highlighter = MarkdownHighlighter(self.document())
+        self._code_numbers = False
         self._loading = False
+        self.layout_pending = False
+        self._layout_job = None
         self._boxes = []
         self._pictures = []
         self._equations = []
@@ -114,6 +122,7 @@ class Editor(SourceEdit):
         self.line_distance = 5
         self.tables = TableController(self)
         self.cursorPositionChanged.connect(self.track_cursor)
+        self.textChanged.connect(self._sync_code_width)
         self.document().contentsChange.connect(self._contents_changed)
 
     def _contents_changed(self, position, removed, added):
@@ -145,6 +154,7 @@ class Editor(SourceEdit):
 
     def _resize_previews(self):
         hl = self.highlighter
+        self._sync_code_width()
         if not self._sync_preview_width() or hl.source:
             return
         if hl.html.rows:
@@ -204,18 +214,23 @@ class Editor(SourceEdit):
         self.setTabStopDistance(size * 2.2)
 
     def apply_style(self, size, dark, source, code_theme=None):
+        self.finish_load()
         self.configure_style(size, dark, source, code_theme)
         self.highlighter.rehighlight()
         self.tables.sync()
+        self._sync_code_width()
         self.update()
 
-    def load(self, text, base=None):
+    def load(self, text, base=None, *, progressive=False):
+        self._layout_job = None
+        self.layout_pending = progressive
         self._end_resize()
         self._pictures.clear()
         self._equations.clear()
         self._html_hits.clear()
         self.highlighter.html.reset()
         self.html_context.changed.connect(self._preview_changed, Qt.UniqueConnection)
+        self.highlighter.image_reflow.timeout.connect(self._preview_changed, Qt.UniqueConnection)
         self._sync_preview_width()
         self._toc_links.clear()
         self.highlighter.tocs.clear()
@@ -223,7 +238,7 @@ class Editor(SourceEdit):
         self._loading = True
         try:
             self.highlighter.base = base
-            self.highlighter.thumbnail.cache_clear()
+            self.highlighter.clear_images()
             self.highlighter.active = -1
             # Insertion and changing the line spacing both send contentsChange
             # for the entire buffer. Index and format only the finished text.
@@ -236,12 +251,62 @@ class Editor(SourceEdit):
                 fmt.setLineHeight(self.line_distance, QTextBlockFormat.LineHeightTypes.LineDistanceHeight.value)
                 cursor.mergeBlockFormat(fmt)
                 doc.clearUndoRedoStacks()
-            self.highlighter.index_markup(self.markdown(), initial=True)
+            if progressive:
+                # Include overscan for window restoration and DPI changes.
+                self.highlighter.highlight_start(max(64, self.screen().size().height() // self.highlighter.size))
+            else:
+                self.highlighter.index_markup(self.markdown(), initial=True)
             doc.setModified(False)
         finally:
             self._loading = False
-        self.tables.sync(initial=True)
+        self._sync_code_width()
+        if not progressive:
+            self.tables.sync(initial=True)
         self.verticalScrollBar().setValue(0)
+
+    def queue_layout(self):
+        if not self.layout_pending or self._layout_job is not None:
+            return
+        job = self._layout_job = object()
+
+        def start():
+            if job is not self._layout_job:
+                return
+            text = self.markdown()
+
+            def apply(result):
+                if job is self._layout_job:
+                    # An edit may have overtaken the worker. Never apply stale offsets.
+                    self.finish_load(result if text == self.markdown() else None)
+
+            background(self, lambda: (MarkupIndex(text), find_tables(text)), apply, lambda _: apply(None))
+
+        QTimer.singleShot(0, self, start)
+
+    def finish_load(self, prepared=None):
+        if not self.layout_pending:
+            return
+        self.layout_pending = False
+        self._layout_job = None
+        # A scroll or edit can arrive between the first frame and this turn.
+        # Keep the top text position and index the live buffer without replacing it.
+        bar = self.verticalScrollBar()
+        anchor = self.cursorForPosition(QPoint(0, 0)) if bar.value() else None
+        if anchor:
+            top = self.cursorRect(anchor).top()
+        self._sync_preview_width()
+        if prepared is None:
+            self.highlighter.index_markup(self.markdown(), initial=True)
+            tables = None
+        else:
+            index, tables = prepared
+            self.highlighter.apply_markup(index, initial=True)
+        self._sync_code_width()
+        self.tables.sync(initial=True, tables=tables)
+        self.layoutReady.emit()
+        if anchor:
+            bar.setValue(bar.value() + self.cursorRect(anchor).top() - top)
+        self.viewport().update()
 
     def markdown(self):
         # toPlainText() silently replaces non-breaking spaces with ordinary ones.
@@ -580,6 +645,7 @@ class Editor(SourceEdit):
         self._html_hits = []
         self._toc_links = []
         super().paintEvent(event)
+        self.queue_layout()
         if self._picture_drag:
             _, _, original, _, width = self._picture_drag
             rect = QRectF(0, 0, width, width * original.height() / original.width())
@@ -592,6 +658,58 @@ class Editor(SourceEdit):
                 painter.fillRect(badge, QColor("#16695b"))
                 painter.setPen(QColor("white"))
                 painter.drawText(badge, Qt.AlignCenter, f"{width} px")
+
+    def set_code_numbers(self, enabled):
+        if enabled == self._code_numbers:
+            return
+        self._code_numbers = enabled
+        self._sync_code_width()
+        self.viewport().update()
+
+    def _sync_code_width(self):
+        if self._loading:
+            return
+        hl = self.highlighter
+        mode = QTextEdit.WidgetWidth
+        if not hl.source and hl.max_code_columns:
+            metrics = QFontMetricsF(hl.code_text.font())
+            count = hl.max_code_lines
+            inset = 2 * CODE_PADDING
+            if self._code_numbers and count:
+                inset += ceil(metrics.horizontalAdvance(number_prefix(count, count)))
+            width = max(1, self.viewport().width() - inset)
+            # QTextEdit wraps before painting our inset. Reserve room only for
+            # documents where a code line could extend past the right edge.
+            if hl.max_code_columns * metrics.horizontalAdvance("0") > width:
+                if self.lineWrapColumnOrWidth() != width:
+                    self.setLineWrapColumnOrWidth(width)
+                mode = QTextEdit.FixedPixelWidth
+        if self.lineWrapMode() != mode:
+            self.setLineWrapMode(mode)
+
+    def _paint_code(self, painter, block, rect, band):
+        hl = self.highlighter
+        painter.fillRect(band, QColor(hl.code_theme.background))
+        layout = block.layout()
+        if not layout.lineCount():
+            return
+        number, count = hl.code_position(block.blockNumber())
+        indent = CODE_PADDING
+        if self._code_numbers and count:
+            font = hl.code_text.font()
+            prefix = number_prefix(number, count)
+            indent += QFontMetricsF(font).horizontalAdvance(prefix)
+            if number:
+                first = layout.lineAt(0)
+                painter.setFont(font)
+                painter.setPen(QColor(hl.code_theme.muted))
+                baseline = rect.top() + first.y() + first.ascent()
+                painter.drawText(QPointF(CODE_PADDING, baseline), prefix)
+        # Position the native lines so selection, cursor and mouse hit testing
+        # continue to operate on the unchanged source offsets.
+        for i in range(layout.lineCount()):
+            line = layout.lineAt(i)
+            line.setPosition(QPointF(indent, line.y()))
 
     def _paint_blocks(self, p):
         hl = self.highlighter
@@ -610,7 +728,7 @@ class Editor(SourceEdit):
                 continue
             p.setRenderHint(QPainter.RenderHint.Antialiasing, not band)
             if band:
-                p.fillRect(band, QColor(hl.code_theme.background))
+                self._paint_code(p, block, rect, band)
                 continue
             line = block.text()
             if row in hl.html.rows:
@@ -679,6 +797,8 @@ class Editor(SourceEdit):
                 self._paint_inline_math(p, block, rect, equations)
 
     def _paint_html(self, painter, fragment, scroll):
+        if EMPTY_ANCHOR.fullmatch(fragment.source):
+            return
         doc = self.document()
         first = doc.findBlockByNumber(fragment.first)
         last = doc.findBlockByNumber(fragment.last)
@@ -705,19 +825,46 @@ class Editor(SourceEdit):
     def _html_at(self, point):
         for rect, scale, fragment, doc in self._html_hits:
             if rect.contains(point) and self.highlighter.html.visible(fragment.first) is fragment:
-                return doc.documentLayout(), (point - rect.topLeft()) / scale
+                return doc.documentLayout(), (point - rect.topLeft()) / scale, fragment
         return None
 
     def _html_link(self, point):
         if hit := self._html_at(point):
-            layout, local = hit
+            layout, local, _ = hit
             return layout.anchorAt(local)
         return ""
+
+    def _quote_cursor(self, point):
+        hit = self._html_at(point)
+        if not hit or not hit[2].quote:
+            return None
+        layout, local, fragment = hit
+        pos = layout.hitTest(local, Qt.FuzzyHit)
+        # Match literal lines in order. Both documents use UTF-16 offsets,
+        # even when a source line wraps or includes supplementary characters.
+        offset = 0
+        for row, line in enumerate(fragment.source.split("\n"), fragment.first):
+            prefix = re.match(r"^ {0,3}(?:>[ \t]?)+", line)
+            start = prefix.end() if prefix else 0
+            body = line[start:].rstrip()
+            if not body:
+                continue
+            match = layout.document().find(body, offset)
+            if match.isNull():
+                # Rich markup can change the text. Keep Qt's normal click handling.
+                return None
+            if match.selectionStart() <= pos <= match.selectionEnd():
+                block = self.document().findBlockByNumber(row)
+                cursor = QTextCursor(block)
+                cursor.setPosition(block.position() + start + pos - match.selectionStart())
+                return cursor
+            offset = match.selectionEnd()
+        return None
 
     def viewportEvent(self, event):
         if event.type() == QEvent.ToolTip and hasattr(self, "_html_hits"):
             if hit := self._html_at(event.pos().toPointF()):
-                layout, local = hit
+                layout, local, _ = hit
                 tip = layout.formatAt(local).toCharFormat().toolTip()
                 if tip:
                     QToolTip.showText(event.globalPos(), f"<qt>{escape(tip)}</qt>", self.viewport())
@@ -810,6 +957,7 @@ class Editor(SourceEdit):
 
     def mousePressEvent(self, event):
         self.tables.leave()
+        quote_cursor = None
         if event.button() == Qt.MouseButton.LeftButton:
             if not event.modifiers() and (link := self._html_link(event.position())):
                 url = QUrl(link)
@@ -825,6 +973,8 @@ class Editor(SourceEdit):
                 event.accept()
                 return
             if not self.isReadOnly() and not self.highlighter.source:
+                if not event.modifiers():
+                    quote_cursor = self._quote_cursor(event.position())
                 if not event.modifiers() and self._edit_equation(event.position()):
                     event.accept()
                     return
@@ -844,6 +994,8 @@ class Editor(SourceEdit):
                     event.accept()
                     return
         super().mousePressEvent(event)
+        if quote_cursor is not None:
+            self.setTextCursor(quote_cursor)
         self.track_cursor()
 
     def _set_picture_width(self, block, line, width):

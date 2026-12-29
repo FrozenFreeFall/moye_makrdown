@@ -1,4 +1,4 @@
-"""Display sanitized HTML fragments over the unchanged Markdown buffer."""
+"""Display HTML and block quote previews over the unchanged Markdown buffer."""
 from dataclasses import dataclass
 from functools import lru_cache
 from math import ceil
@@ -34,6 +34,8 @@ def _editor_parser():
 
 
 _CANDIDATE = re.compile(r"<[a-zA-Z!/]|&(?:[a-zA-Z]\w*|#\d+|#[xX][0-9a-fA-F]+);")
+_QUOTE = re.compile(r"^ {0,3}>", re.MULTILINE)
+EMPTY_ANCHOR = re.compile(r""" {0,3}<a[ \t]+(?:id|name)=(["'])[\w.:-]+\1></a>[ \t]*""", re.I)
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,7 @@ class Fragment:
     first: int
     last: int
     source: str
+    quote: bool = False
 
 
 @lru_cache(maxsize=128)
@@ -65,7 +68,7 @@ def _inline_ranges(text):
 
 def find_html(text):
     rows = {}
-    if not _CANDIDATE.search(text):
+    if not _CANDIDATE.search(text) and not _QUOTE.search(text):
         return rows
     lines = text.split("\n")
     tokens = []
@@ -75,7 +78,12 @@ def find_html(text):
         if not token.map:
             continue
         first, stop = token.map
-        if token.type == "html_block":
+        if first in rows:
+            continue
+        quote = token.type == "blockquote_open" and token.level == 0
+        if token.type == "html_block" or quote:
+            # One preview for the entire quote, including wrapped text, nested
+            # blocks and blank lines. The reader owns its padding and border.
             ranges = [(0, stop - first - 1)]
         elif (token.type == "inline" and tokens[i - 1].type not in ("th_open", "td_open")
               and _CANDIDATE.search(token.content)):
@@ -86,7 +94,7 @@ def find_html(text):
             continue
         for a, b in ranges:
             start, last = first + a, first + b
-            fragment = Fragment(start, last, "\n".join(lines[start:last + 1]))
+            fragment = Fragment(start, last, "\n".join(lines[start:last + 1]), quote)
             for row in range(start, last + 1):
                 rows[row] = fragment
     return rows
@@ -101,6 +109,15 @@ def spacer_pixels(height):
     metrics = QFontMetricsF(font)
     spacing = max(1, metrics.height(), metrics.lineSpacing())
     return min(4096, max(1, ceil(height * 1000 / spacing)))
+
+
+@lru_cache(maxsize=32)
+def anchor_spacer(size):
+    # Match an empty HTML paragraph without running the page renderer.
+    font = QFont("Microsoft YaHei")
+    font.setPixelSize(size)
+    metrics = QFontMetricsF(font)
+    return spacer_pixels(ceil(max(metrics.height(), metrics.lineSpacing())))
 
 
 class HtmlLayout:

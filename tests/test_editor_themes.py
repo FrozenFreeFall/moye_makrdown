@@ -8,8 +8,9 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from pygments.token import Keyword, Name, String
 from PySide6.QtGui import QAction, QFontMetricsF, QImage, QPainter, QTextCursor
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QTextEdit
 
+from code_syntax import CODE_PADDING, number_prefix
 from code_themes import THEMES, resolve_theme
 from editor import Editor
 from gutter import Margin
@@ -149,7 +150,13 @@ class EditorThemeTests(unittest.TestCase):
             y = doc.documentLayout().blockBoundingRect(doc.findBlockByNumber(3)).center().y()
             colors = {image.pixelColor(x, round(y * image.devicePixelRatio())).name()
                       for x in range(image.width())}
-            self.assertIn(theme.background, colors)
+            if source:
+                self.assertIn(theme.background, colors)
+            else:
+                self.assertNotIn(theme.background, colors)
+                frame = ed.viewport().grab().toImage()
+                self.assertEqual(frame.pixelColor(0, round(y * frame.devicePixelRatio())).name(),
+                                 theme.background)
             self.assertNotIn(theme.border, colors)
         self.assertEqual([ed.highlighter.code_number(n) for n in range(9)], [0, 0, 1, 2, 3, 0, 0, 1, 0])
         ed.moveCursor(QTextCursor.Start)
@@ -181,21 +188,49 @@ class EditorThemeTests(unittest.TestCase):
             rect = ed.document().documentLayout().blockBoundingRect(first)
             line = first.layout().lineAt(0)
             baseline = rect.top() + line.y() + line.ascent() - ed.verticalScrollBar().value()
-            image = margin.grab().toImage()
+            image = ed.viewport().grab().toImage()
             scale = image.devicePixelRatio()
             # Inspect the units column and its trailing gap, including the continuation.
-            left = round(image.width() - scale * metrics.horizontalAdvance("1  "))
-            points = [(x / scale, y / scale) for x in range(left, image.width())
+            inset = CODE_PADDING + metrics.horizontalAdvance(number_prefix(1, 10))
+            self.assertAlmostEqual(ed.cursorRect(QTextCursor(first)).left(), inset, delta=1)
+            self.assertEqual(ed.cursorForPosition(ed.cursorRect(QTextCursor(first)).center()).position(),
+                             first.position())
+            left = round(scale * (inset - metrics.horizontalAdvance("1  ")))
+            points = [(x / scale, y / scale) for x in range(left, round(scale * (inset - 2)))
                       for y in range(round(scale * (baseline - line.ascent())), round(scale * (baseline + line.height())))
                       if image.pixelColor(x, y).name() != theme.background]
             self.assertTrue(points)
             ink = metrics.tightBoundingRect("1")
             self.assertAlmostEqual(min(x for x, _ in points),
-                                   margin.width() - metrics.horizontalAdvance("1  ") + ink.left(), delta=2)
+                                   inset - metrics.horizontalAdvance("1  ") + ink.left(), delta=2)
             self.assertAlmostEqual(min(y for _, y in points), baseline + ink.top(), delta=2)
             self.assertLessEqual(max(y for _, y in points), baseline + 2)
             self.assertEqual(ed.markdown(), source)
             self.assertFalse(ed.document().isUndoAvailable())
+
+    def test_long_code_stays_inside_viewport_with_and_without_numbers(self):
+        ed = self.ed
+        margin = self.make_margin()
+        ed.resize(384, 640)
+        ed.apply_style(17, False, False)
+        text = "prose\n~~~text\n" + "a" * 130 + "\n~~~"
+        ed.load(text)
+        for enabled in (True, False, True):
+            margin.owner.numbers.setChecked(enabled)
+            self.app.processEvents()
+            ed.viewport().grab()
+            block = ed.document().findBlockByNumber(2)
+            layout = block.layout()
+            self.assertGreater(layout.lineCount(), 1)
+            for i in range(layout.lineCount()):
+                line = layout.lineAt(i)
+                self.assertEqual(line.x(), layout.lineAt(0).x())
+                self.assertGreaterEqual(line.x(), CODE_PADDING)
+                self.assertLessEqual(line.x() + line.naturalTextWidth(), ed.viewport().width())
+            self.assertEqual(ed.markdown(), text)
+            self.assertFalse(ed.document().isUndoAvailable())
+        ed.load("~~~text\nabc\n~~~")
+        self.assertEqual(ed.lineWrapMode(), QTextEdit.WidgetWidth)
 
     def test_empty_and_unclosed_fence_match_reader(self):
         source = "~~~kt\n~~~\n\n~~~kt\nfirst\n\nthird\n"

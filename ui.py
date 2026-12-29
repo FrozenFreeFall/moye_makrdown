@@ -100,7 +100,7 @@ class Sidebar(QWidget):
         # Slide a full-width panel behind the left edge without reflowing its trees.
         self.panel = QFrame(self)
         self.panel.setObjectName("sidebar")
-        self._fraction = 1.0
+        self.panel.setFixedWidth(280)
         layout = column(self.panel)
         header = QWidget()
         header.setFixedHeight(56)
@@ -190,6 +190,7 @@ class Sidebar(QWidget):
         bottom.addStretch()
         bottom.addWidget(tool("help", "打开使用指南", self.help.emit, size=17))
         layout.addWidget(footer)
+        self.set_fraction(1.0)
         self.switch(2)
 
     def _open(self, index):
@@ -224,8 +225,6 @@ class Sidebar(QWidget):
         for n, tab in enumerate(self.tabs):
             tab.setChecked(n == index)
             recolor(tab, bool(self.property("dark")))
-        self.panel.setFixedWidth(340 if index == 3 else 280)
-        self.set_fraction(self._fraction)
         self.stack.setCurrentWidget((self.outline if self.outline.count() else self.empty,
                                      self.files, self.library, self.git)[index])
         self.art.setVisible(index == 0 and self.height() >= 570)
@@ -235,7 +234,6 @@ class Sidebar(QWidget):
         return self.panel.minimumSizeHint()
 
     def set_fraction(self, fraction):
-        self._fraction = fraction
         width = round(self.panel.width() * fraction)
         self.setFixedWidth(width)
         self.panel.move(width - self.panel.width(), 0)

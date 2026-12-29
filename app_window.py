@@ -44,6 +44,7 @@ class AppWindow(Window):
         self.draft_timer = QTimer(self, singleShot=True, interval=1200)
         self.draft_timer.timeout.connect(self.backup)
         self.editor.edited.connect(self.changed)
+        self.editor.layoutReady.connect(self._layout_ready)
         self.editor.fileDropped.connect(self.open_file)
         self.editor.imagePasted.connect(self.insert_image)
         self.workspace = Workspace(self)
@@ -97,7 +98,9 @@ class AppWindow(Window):
         self.doc = doc
         self._select_mode(0)
         self.editor.configure_style(self.size_px, self.dark, False, self.code_theme)
-        self.editor.load(doc.text if draft_text is None else draft_text, self.base() if doc.path else None)
+        text = doc.text if draft_text is None else draft_text
+        progressive = bool(doc.path and len(text) >= 32768 and text.count("![") >= 8)
+        self.editor.load(text, self.base() if doc.path else None, progressive=progressive)
         self.dirty = draft_text is not None and draft_text != doc.text
         self.editor.setFocus()
         if hasattr(self, "tabs"):
@@ -111,6 +114,11 @@ class AppWindow(Window):
             self.backup()
         else:
             self.remove_draft()
+
+    def _layout_ready(self):
+        self.analyze()
+        if self.mode != 2 and self.editor.isVisible():
+            self.reader.prepare(self.editor.markdown())
 
     def changed(self):
         self.dirty = self.editor.markdown() != self.doc.text
@@ -295,7 +303,7 @@ class AppWindow(Window):
         self.dirty = False
         if self.editor.highlighter.base != self.base():
             self.editor.highlighter.base = self.base()
-            self.editor.highlighter.thumbnail.cache_clear()
+            self.editor.highlighter.clear_images()
             self.refresh_page()
         self.editor.document().setModified(False)
         self.draft_timer.stop()

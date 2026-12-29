@@ -65,16 +65,29 @@ class SidebarTests(unittest.TestCase):
         self.assertEqual(w.sidebar.outline.currentRow(), 28)
         self.assertEqual(w.sidebar.outline.verticalScrollBar().value(), scroll)
 
-    def test_shortcut_and_menu_restore_wider_versions_panel(self):
+    def test_switching_tabs_keeps_sidebar_and_editor_widths(self):
+        w = self.win
+        self.assert_sidebar_width(280)
+        editor_width = w.editor.viewport().width()
+        for index in (2, 0, 1, 3, 2):
+            with self.subTest(tab=w.sidebar.tabs[index].text()):
+                QTest.mouseClick(w.sidebar.tabs[index], Qt.LeftButton)
+                self.app.processEvents()
+                self.assertTrue(w.sidebar.tabs[index].isChecked())
+                self.assertEqual(w.sidebar.width(), 280)
+                self.assertEqual(w.sidebar.panel.width(), 280)
+                self.assertEqual(w.editor.viewport().width(), editor_width)
+
+    def test_shortcut_and_menu_restore_versions_panel(self):
         w = self.win
         w.set_mode(2)
         w.workspace.show(3)
-        self.assert_sidebar_width(340)
+        self.assert_sidebar_width(280)
         QTest.keyClick(w.reader, Qt.Key_L, Qt.ControlModifier | Qt.ShiftModifier)
         self.assert_sidebar_width(0)
         action = next(a for a in w.actions() if a.text() == "切换侧栏")
         action.trigger()
-        self.assert_sidebar_width(340)
+        self.assert_sidebar_width(280)
         self.assertTrue(w.reader.isVisible())
         self.assertTrue(w.sidebar.tabs[3].isChecked())
         action.setShortcut("F11")
@@ -143,6 +156,6 @@ class SidebarTests(unittest.TestCase):
         w.toggle_sidebar()
         slide.setCurrentTime(slide.duration() // 2)
         w.workspace.show(3)
-        self.assert_sidebar_width(340)
+        self.assert_sidebar_width(280)
         self.assertTrue(w.sidebar_on)
         self.assertTrue(w.sidebar.tabs[3].isChecked())

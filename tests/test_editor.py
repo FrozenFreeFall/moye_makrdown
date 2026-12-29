@@ -86,6 +86,33 @@ class EditorTests(unittest.TestCase):
         tokens = self.win.markdown_parser.parse("~~~py\nx = 1\n~~~")
         self.assertEqual(tokens[0].type, "fence")
 
+    def test_reader_reuses_unchanged_picture_page_without_restyling_hidden_editor(self):
+        from render import _page
+
+        w = self.win
+        path = self.folder / "阅读.md"
+        text = "# 原稿\n\n" + "![插图](missing.png)\n\n" * 8 + "~~~py\nprint(1)\n~~~"
+        path.write_text(text, encoding="utf-8")
+        w.open_file(path)
+        with patch("render._page", wraps=_page) as render:
+            with patch.object(self.editor, "apply_style", wraps=self.editor.apply_style) as style:
+                QTest.mouseClick(w.mode_buttons[2], Qt.LeftButton)
+                style.assert_not_called()
+            self.assertIn("原稿", w.reader.toPlainText())
+            w.set_mode(0)
+            w.set_mode(2)
+            render.assert_called_once()
+            self.assertEqual(w.reader._snippets, ["print(1)\n"])
+            w.set_mode(0)
+            self.editor.insertPlainText("改动\n\n")
+            w.set_mode(2)
+            self.assertEqual(render.call_count, 2)
+            self.assertIn("改动", w.reader.toPlainText())
+        w.set_mode(0)
+        self.editor.undo()
+        self.assertEqual(self.editor.markdown(), text)
+        self.assertFalse(w.dirty)
+
     def test_switch_preserves_buffer_and_undo(self):
         self.win.new()
         self.editor.insertPlainText("第一行\n😀\u00a0第二行\n")

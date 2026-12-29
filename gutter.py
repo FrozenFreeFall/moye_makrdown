@@ -33,7 +33,9 @@ class Margin(QWidget):
 
     def refresh(self):
         hl = self.ed.highlighter
-        count = hl.max_code_lines if self.owner.numbers.isChecked() else 0
+        enabled = self.owner.numbers.isChecked()
+        self.ed.set_code_numbers(enabled)
+        count = hl.max_code_lines if enabled and hl.source else 0
         width = 0
         if count:
             metrics = QFontMetricsF(hl.code_text.font())
@@ -73,6 +75,8 @@ class Margin(QWidget):
             for block, rect, band in editor.visible_blocks(self.width()):
                 row = block.blockNumber()
                 if band:
+                    if not hl.source:
+                        continue
                     number, count = hl.code_position(row) if numbers else (0, 0)
                     prefix = number_prefix(number, count) if count else ""
                     x = self.width() - metrics.horizontalAdvance(prefix)

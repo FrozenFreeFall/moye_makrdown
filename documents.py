@@ -217,6 +217,7 @@ class Tabs:
         if t is self.current:
             return
         old, w = self.current, self.win
+        w.editor.finish_load()
         if track:
             self.trail = (self.trail + [old.identity])[-200:]
             self.forward.clear()
@@ -384,7 +385,7 @@ class Tabs:
             self.unsplit()
         t.doc = doc
         t.highlighter.base = doc.path.parent if doc.path else None
-        t.highlighter.thumbnail.cache_clear()
+        t.highlighter.clear_images()
         if doc.text != t.text():
             t.buffer.setPlainText(doc.text)
         self.label(t)

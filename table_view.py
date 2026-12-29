@@ -1,6 +1,6 @@
 """In-place table surface. Only the active cell owns a text input widget."""
 from bisect import bisect_right
-from functools import lru_cache
+from functools import cached_property, lru_cache
 import re
 from math import ceil
 
@@ -167,17 +167,6 @@ class TableGrid(QWidget):
         self.drag_anchor = None
         self.highlighted = set()
         self.setCursor(Qt.IBeamCursor)
-        self.tools = TableTools(self)
-        self.tools.setCursor(Qt.ArrowCursor)
-        self.tools.hide()
-        self.tools.more.connect(controller.menu)
-        self.tools.resized.connect(controller.resize_table)
-        self.tools.aligned.connect(controller.align)
-        self.cell = CellEdit(self)
-        # A press on a NoFocus tool button otherwise gives focus to the
-        # outer QTextEdit, deactivating the table before clicked is delivered.
-        self.tools.setFocusPolicy(Qt.ClickFocus)
-        self.tools.setFocusProxy(self.cell)
         self.bar = QScrollBar(Qt.Horizontal, self)
         self.bar.setCursor(Qt.ArrowCursor)
         self.bar.valueChanged.connect(self.reposition)
@@ -192,6 +181,25 @@ class TableGrid(QWidget):
     @property
     def active(self):
         return self.controller.current is self
+
+    # Display and reflow only need the grid surface. Create the editing
+    # controls on first use and keep them for subsequent cell changes.
+    @cached_property
+    def cell(self):
+        return CellEdit(self)
+
+    @cached_property
+    def tools(self):
+        tools = TableTools(self)
+        tools.setCursor(Qt.ArrowCursor)
+        tools.hide()
+        tools.more.connect(self.controller.menu)
+        tools.resized.connect(self.controller.resize_table)
+        tools.aligned.connect(self.controller.align)
+        # Keep focus in the cell until a toolbar click has been delivered.
+        tools.setFocusPolicy(Qt.ClickFocus)
+        tools.setFocusProxy(self.cell)
+        return tools
 
     def _cell_document(self, value, header, align, width):
         doc = QTextDocument()
@@ -241,7 +249,8 @@ class TableGrid(QWidget):
                 self.border = QColor("#46504f" if self.hl.dark else "#d5deda")
                 self.bar.setStyleSheet("QScrollBar:horizontal { background: "
                                        + self.background.name() + "; }")
-                self.cell.highlighter.rehighlight()
+                if "cell" in self.__dict__:
+                    self.cell.highlighter.rehighlight()
             total = max(width, model.cols * max(88, self.hl.size*5))
             self.xs = [round(c*total/model.cols) for c in range(model.cols+1)]
             self.bar.setRange(0, total-width)
@@ -288,17 +297,17 @@ class TableGrid(QWidget):
         if self.loading or not hasattr(self, "ys"):
             return
         # Keep the controls within reach while scrolling through a tall table.
-        pinned = max(0, -self.y())
-        self.tools.setGeometry(0, min(pinned, self.height()-TOOLS_HEIGHT), self.width(), 38)
         self.bar.setGeometry(0, min(self.ys[-1], self.parentWidget().height()-self.y()
                                    - self.bar_height), self.width(), self.bar_height)
         if self.active:
+            pinned = max(0, -self.y())
+            self.tools.setGeometry(0, min(pinned, self.height()-TOOLS_HEIGHT), self.width(), 38)
             rect = self.rect_for(self.row, self.col)
             self.cell.setGeometry(rect.adjusted(PAD_X, PAD_Y, -PAD_X, -PAD_Y))
             self.cell.show()
+            self.tools.show()
             self.tools.raise_()
             self.bar.raise_()
-        self.tools.setVisible(self.active)
         self.update()
 
     def deactivate(self):
